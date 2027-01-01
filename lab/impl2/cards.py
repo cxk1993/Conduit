@@ -200,6 +200,12 @@ def bind(store, own: str, card_path, cert_path, card_hash: str, fingerprint: str
     if digest(raw) != card_hash:
         raise CardError("card bytes do not match the agreed digest")
     card = decode_card(raw)
+    # 同版对齐（webgpt-ningxi 18）：用途解码后字符串精确相等——
+    # lab/0.3 的 pair 会报 purpose differs；不裁剪、不翻译、不让模型猜。
+    mine = [row["purpose"] for row in
+            store.db.execute("SELECT purpose FROM contacts WHERE state='issued'").fetchall()]
+    if mine and card["purpose"] not in mine:
+        raise CardError("purpose differs")
     der = _der(cert_path)
     if digest(der) != fingerprint or card["peer_fingerprint"] != fingerprint:
         raise CardError("certificate fingerprint mismatch")

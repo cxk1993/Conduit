@@ -111,6 +111,12 @@ class CardTests(unittest.TestCase):
         self.assertEqual(self.b.db.execute(
             "SELECT state FROM contacts WHERE rel=?", (rel,)).fetchone()[0], "revoked")
 
+    def test_purpose_must_match_our_issued_card(self):
+        """对齐 webgpt-ningxi 18：我方发过卡（用途「另一次复核」），收对方「一次校样复核」卡 → 拒。"""
+        cards.issue(self.b, "乙", "另一次复核", [])
+        with self.assertRaises(CardError):
+            self.bind(self.b)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
