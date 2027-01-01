@@ -134,37 +134,43 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
             mark("run.talk.done")
             return result
 
-        async with asyncio.timeout(25):
-            mark("run.timeout.enter")
-            if not listen:
-                async with connect(
-                    f"wss://{host}:{port}", server_hostname="inbox.invalid", proxy=None, **opts
-                ) as ws:
-                    mark("run.connected")
-                    return await talk(ws)
-            ctx.num_tickets = 0
-            done = asyncio.get_running_loop().create_future()
-            busy = False
+        try:
+            async with asyncio.timeout(25):
+                mark("run.timeout.enter")
+                if not listen:
+                    async with connect(
+                        f"wss://{host}:{port}", server_hostname="inbox.invalid", proxy=None, **opts
+                    ) as ws:
+                        mark("run.connected")
+                        return await talk(ws)
+                ctx.num_tickets = 0
+                done = asyncio.get_running_loop().create_future()
+                busy = False
 
-            async def handler(ws):
-                nonlocal busy
-                mark("run.handler.enter", busy=busy)
-                if busy:
-                    await ws.close(1013)
-                    return
-                busy = True
-                try:
-                    result = await talk(ws)
-                    if not done.done():
-                        done.set_result(result)
-                except Exception as e:
-                    if not done.done():
-                        done.set_exception(e)
+                async def handler(ws):
+                    nonlocal busy
+                    mark("run.handler.enter", busy=busy)
+                    if busy:
+                        await ws.close(1013)
+                        return
+                    busy = True
+                    try:
+                        result = await talk(ws)
+                        if not done.done():
+                            done.set_result(result)
+                    except Exception as e:
+                        if not done.done():
+                            done.set_exception(e)
 
-            async with serve(
-                handler, host, port, origins=[None], create_connection=BoundedConnection, **opts
-            ):
-                mark("run.serve.ready")
-                if ready:
-                    ready()
-                return await done
+                async with serve(
+                    handler, host, port, origins=[None], create_connection=BoundedConnection, **opts
+                ):
+                    mark("run.serve.ready")
+                    if ready:
+                        ready()
+                    try:
+                        return await done
+                    finally:
+                        mark("run.serve.closing")
+        finally:
+            mark("run.exit")

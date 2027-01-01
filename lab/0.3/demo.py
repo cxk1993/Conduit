@@ -12,6 +12,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PY = [sys.executable, "-X", "utf8", "-B"]
+TRACE_FILE = os.environ.get("CONDUIT_TRACE_FILE")
+
+
+def _trace(text):
+    """把一次会合的两端日志追加到 CONDUIT_TRACE_FILE（设了才写）。"""
+    if not TRACE_FILE:
+        return
+    try:
+        with open(TRACE_FILE, "a", encoding="utf-8") as f:
+            f.write(text)
+            if not text.endswith("\n"):
+                f.write("\n")
+    except OSError:
+        pass
 
 
 def run(*args):
@@ -73,28 +87,51 @@ def meet(server, srel, p, client, crel, left=None, right=None, retry=False, cras
     with subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"
     ) as srv:
+        prefix = []
         try:
             line = srv.stderr.readline()
             while line and line.startswith("TRACE "):
+                prefix.append(line)
                 line = srv.stderr.readline()
             if not line.startswith("listening "):
+                _trace("== meet %s port=%s NOT-READY ==\n%s%s" % (
+                    server.name, p, "".join(prefix), srv.stderr.read()))
                 raise RuntimeError((line, srv.stderr.read()))
-            cli = subprocess.run(
-                [
-                    *PY,
-                    str(HERE / "inbox.py"),
-                    "--root",
-                    str(client),
-                    "connect",
-                    crel,
-                    str(p),
-                    *send(right, retry),
-                ],
-                encoding="utf-8",
-                capture_output=True,
-                timeout=35,
-            )
+            try:
+                cli = subprocess.run(
+                    [
+                        *PY,
+                        str(HERE / "inbox.py"),
+                        "--root",
+                        str(client),
+                        "connect",
+                        crel,
+                        str(p),
+                        *send(right, retry),
+                    ],
+                    encoding="utf-8",
+                    capture_output=True,
+                    timeout=35,
+                )
+            except subprocess.TimeoutExpired as exc:
+                if srv.poll() is None:
+                    srv.kill()
+                rest = ""
+                try:
+                    _, rest = srv.communicate(timeout=5)
+                except Exception:
+                    pass
+                _trace(
+                    "== meet %s port=%s TIMEOUT ==\n[server prefix]\n%s\n[server rest]\n%s\n"
+                    "[client stdout]\n%s\n[client stderr]\n%s\n"
+                    % (server.name, p, "".join(prefix), rest,
+                       exc.stdout or "", exc.stderr or ""))
+                raise
             out, err = srv.communicate(timeout=8)
+            _trace("== meet %s port=%s rc=%s,%s ==\n[server prefix]\n%s\n[server stderr]\n%s\n"
+                   "[client stderr]\n%s\n"
+                   % (server.name, p, srv.returncode, cli.returncode,
+                      "".join(prefix), err or "", cli.stderr or ""))
             if (srv.returncode, cli.returncode) != ((72, 4) if crash else (0, 0)):
                 raise RuntimeError((srv.returncode, cli.returncode, err, cli.stderr))
         finally:
