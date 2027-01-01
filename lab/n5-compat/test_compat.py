@@ -91,6 +91,13 @@ class CompatTests(unittest.TestCase):
             with self.assertRaises(Incompatible):
                 CompatInbox.load_ledger(f)
 
+    def test_unknown_ref_is_business_error(self):
+        """未知 ref → Incompatible（不抛裸 KeyError，与本仓其它 lab 错型一致）。"""
+        with self.assertRaises(Incompatible):
+            self.box.mark_platform_accepted("ref:999")
+        with self.assertRaises(Incompatible):
+            self.box.mark_stored("ref:999")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

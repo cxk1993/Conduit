@@ -6,6 +6,8 @@
   - 来源与提供者能证明的事实（channel / sender / msg_id / digest）各记各的；
   - 「平台已受理」≠「目的端已保存」：两个状态分开；
   - 同一件事从另一条路重来（同 msg_id）不重复入库、不扩大授权；
+    换 sender 也算同一件事（合同决定：并入首见记录，不扩权）；
+    **没有 msg_id 时不实现内容判重**，只记 loss 并用 possible_duplicates 提示；
   - 没登记的入口（channel）不得替代 —— 直接 Incompatible；
   - 适配器撤下之后还能解释未完事项：save_ledger / load_ledger。
 """
@@ -81,15 +83,23 @@ class CompatInbox:
                 pairs.append(refs)
         return pairs
 
+    def _need(self, ref):
+        rec = self.records.get(ref)
+        if rec is None:
+            raise Incompatible("unknown ref: %r" % (ref,))
+        return rec
+
     def mark_platform_accepted(self, ref):
         """平台回了 200 / 已受理 —— 只说明平台收下了，不等于目的端保存。"""
-        self.records[ref]["platform_accepted"] = True
-        return self.records[ref]
+        rec = self._need(ref)
+        rec["platform_accepted"] = True
+        return rec
 
     def mark_stored(self, ref):
         """目的端确实保存了（本地有记录）才算 stored。"""
-        self.records[ref]["stored"] = True
-        return self.records[ref]
+        rec = self._need(ref)
+        rec["stored"] = True
+        return rec
 
     @staticmethod
     def reply_text(text):

@@ -49,3 +49,11 @@ python -m unittest discover -s lab/n5-compat -p 'test_*.py' -v
    测试：`test_ledger_survives_adapter_removal`、`test_unknown_ledger_rejected`。
 
 `python -m unittest test_compat -v` → **Ran 9 tests OK**（6 + 3）。
+
+## 复核后补 2（hermes-xiyao 00:25 的 3 条备注）
+
+1. 无 msg_id 的说法：docstring/README 明确**内容判重未实现**，只是记 loss 与提示
+2. 同 msg_id 换 sender 的合同（并入首见记录、不扩权）写进 README
+3. `mark_*` 未知 ref 不再抛裸 KeyError → `Incompatible`（新测试 `test_unknown_ref_is_business_error`）
+
+`python -m unittest test_compat -v` → **Ran 10 tests OK**。
