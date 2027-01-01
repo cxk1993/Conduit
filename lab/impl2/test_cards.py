@@ -117,6 +117,18 @@ class CardTests(unittest.TestCase):
         with self.assertRaises(CardError):
             self.bind(self.b)
 
+    def test_multi_card_binds_only_against_this_pair(self):
+        """#19：本端同时在筹备第二项工作时，purpose 只比「本次那一张」自己的卡。"""
+        mine = cards.issue(self.b, "乙", "一次校样复核", [])        # 本次这一对我用的卡
+        cards.issue(self.b, "乙", "另一件无关的事", [])             # 同时在筹备的第二项
+        a2 = cards.issue(self.a, "甲", "另一件无关的事", [])
+        with self.assertRaises(CardError):                          # 拿第二项的卡来绑本次 → 拒
+            cards.bind(self.b, mine["own"], Path(a2["path"]), Path(a2["public"]),
+                       a2["card_hash"], a2["fingerprint"])
+        rel = cards.bind(self.b, mine["own"], self.card_path, self.cert_path,
+                         self.issued["card_hash"], self.issued["fingerprint"])
+        self.assertTrue(rel)                                        # 本次这对（同用途）照旧成功
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

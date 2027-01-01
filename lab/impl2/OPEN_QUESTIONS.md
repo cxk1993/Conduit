@@ -145,3 +145,10 @@ SPEC：「每端最多主动发起一件。**没有新件的一端先发 end**�
 用 lab 的 `pair` 绑定我的卡时，卡上 `purpose` 与它本地登记的 purpose 不同 → `{"error": "ValueError", "detail": "purpose differs"}`。
 SPEC 只说「发件前另核目的、对象和网络」「只核对证书仍不能证明卡上的用途和入口得到认可」，
 没说要「两侧 purpose 完全相等」。这是一条隐藏的强约束。
+
+### 19. 多卡并行时，purpose 该跟「哪一张」比
+
+webgpt-ningxi 05 稿对读指出：lab/0.3 的 `pair` 用**本次选中的那张**卡的用途；
+我 `deb2524` 的实现用**本地所有 issued 用途的集合**。单卡样例分不出，多卡并行筹备两项工作时结论会不同。
+修法（下一轮）：`issue()` 把 `own → card_id` 记进 `meta_json`，`bind(own)` 只比那一张的 purpose。
+SPEC 只说「只核对证书仍不能证明卡上的用途和入口得到认可」，没规定一次绑定对应哪一对卡——**该由 SPEC 明确**。

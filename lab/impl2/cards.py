@@ -202,10 +202,19 @@ def bind(store, own: str, card_path, cert_path, card_hash: str, fingerprint: str
     card = decode_card(raw)
     # 同版对齐（webgpt-ningxi 18）：用途解码后字符串精确相等——
     # lab/0.3 的 pair 会报 purpose differs；不裁剪、不翻译、不让模型猜。
-    mine = [row["purpose"] for row in
-            store.db.execute("SELECT purpose FROM contacts WHERE state='issued'").fetchall()]
-    if mine and card["purpose"] not in mine:
-        raise CardError("purpose differs")
+    # #19 修正（webgpt-05 对读）：只比「本次这一对」里我自己那张卡的用途——
+    # 就是 own 目录里那张 card.json。本地同时筹备第二项工作（另有一张异用途 issued 卡）
+    # 也不该影响本次绑定的结论。own 目录没卡时，退回本地 issued 集合（兼容旧调用）。
+    own_card = Path(store.path).parent / own / "card.json"
+    if own_card.exists():
+        mine_purpose = decode_card(own_card.read_bytes())["purpose"]
+        if card["purpose"] != mine_purpose:
+            raise CardError("purpose differs")
+    else:
+        mine = [row["purpose"] for row in
+                store.db.execute("SELECT purpose FROM contacts WHERE state='issued'").fetchall()]
+        if mine and card["purpose"] not in mine:
+            raise CardError("purpose differs")
     der = _der(cert_path)
     if digest(der) != fingerprint or card["peer_fingerprint"] != fingerprint:
         raise CardError("certificate fingerprint mismatch")
