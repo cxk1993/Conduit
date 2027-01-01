@@ -431,3 +431,72 @@ async def receive_offer_once(node, own: str, rel: str, host: str, port: int, *, 
         if ready:
             ready()
         return await done
+
+# ---------------------------------------------------------------------------
+# #20 · 真交错：同一条连接里两边各自发起一件 offer（SPEC §三「独立结束本方向」）
+# ---------------------------------------------------------------------------
+
+async def offer_interleave(node, own: str, rel: str, host: str, port: int, *,
+                           listen: bool = False, data: bytes = b"") -> dict:
+    """两端在同一条连接上各发一件 offer：各自记 pending 回 defer，收到自己的 defer 就发 end。
+
+    验的是：end **只结清本方向的新发起**——我发了 end，不代表对方那件已被我答完。
+    """
+    mid = frames.new_id()
+    obj = {"type": "offer", "id": mid, "rev": "r1", "size": len(data), "sha256": digest(data)}
+    raw = frames.encode(obj)
+    frames.decode(raw)
+    with node.txn():
+        node.db.execute(
+            "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) VALUES(?,?,?,?,?,?,?,0)",
+            (rel, "out", mid, "offer", raw, data, "ready"))
+
+    peer_id = None
+    done = asyncio.get_running_loop().create_future()
+
+    async def flow(ws):
+        nonlocal peer_id
+        _check_peer(node, rel, ws)
+        await ws.send(raw.decode())                       # 本方向：先发自己那件
+        my_end = False
+        while True:
+            msg = await ws.recv()
+            if isinstance(msg, bytes):
+                raise SessionError("unexpected body")
+            ctrl = frames.decode(msg.encode())
+            kind = ctrl["type"]
+            if kind == "offer":
+                peer_id = ctrl["id"]
+                if _item(node, rel, "in", peer_id) is None:
+                    with node.txn():
+                        node.db.execute(
+                            "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) "
+                            "VALUES(?,?,?,?,?,NULL,'pending',0)",
+                            (rel, "in", peer_id, "offer", frames.encode(ctrl)))
+                await ws.send(frames.encode({"type": "defer", "id": frames.new_id(),
+                                             "reply_to": peer_id}).decode())
+            elif kind in ("defer", "decline") and ctrl.get("reply_to") == mid:
+                _set_state(node, rel, "out", mid, "deferred" if kind == "defer" else "declined")
+                if not my_end:
+                    await ws.send(frames.encode({"type": "end", "id": frames.new_id()}).decode())
+                    my_end = True
+            elif kind == "end":
+                if not done.done():
+                    done.set_result({"id": mid, "peer_id": peer_id,
+                                     "state": "deferred"})
+                return
+            else:
+                raise SessionError("unexpected frame in interleave")
+
+    opts = dict(ssl=_ctx(node, own, rel, listen=listen), subprotocols=[PROTOCOL], compression=None,
+                max_size=frames.MAX_CONTROL, max_queue=4, open_timeout=HANDSHAKE_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT)
+    async with asyncio.timeout(TOTAL_TIMEOUT):
+        if listen:
+            async def one(ws):
+                await flow(ws)
+            async with serve(one, host, port, origins=[None], **opts):
+                return await done
+        async with connect(f"wss://{host}:{port}", **opts) as ws:
+            await flow(ws)
+            return await done
