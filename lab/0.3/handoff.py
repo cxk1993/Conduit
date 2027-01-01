@@ -57,10 +57,11 @@ def export_bundle(store, out, *, source_profile: str = "lab-0.3") -> dict:
 
     items = store.db.execute("SELECT * FROM item ORDER BY rel, side, id").fetchall()
     item_ref, item_by_id = {}, {}
+    for i, it in enumerate(items, 1):          # 先把全部 ref 建好，reply_ref 才能跨侧找
+        item_ref[(it["rel"], it["side"], it["id"])] = f"item:{i}"
+        item_by_id[(it["rel"], it["id"])] = it
     for i, it in enumerate(items, 1):
         ref = f"item:{i}"
-        item_ref[(it["rel"], it["side"], it["id"])] = ref
-        item_by_id[(it["rel"], it["id"])] = it
         m = control(it["raw"])
         object_ref, raw_b64 = None, None
         if it["kind"] == "offer":
@@ -71,7 +72,10 @@ def export_bundle(store, out, *, source_profile: str = "lab-0.3") -> dict:
             raw_b64 = base64.b64encode(bytes(it["raw"])).decode("ascii")
         reply_ref = None
         if m.get("reply_to"):
-            other = item_by_id_point = item_ref.get((it["rel"], it["side"], m["reply_to"]))
+            other = item_ref.get((it["rel"], it["side"], m["reply_to"]))
+            if other is None:   # 回信指向对面那一侧：同侧查不到再跨侧找
+                other_side = "out" if it["side"] == "in" else "in"
+                other = item_ref.get((it["rel"], other_side, m["reply_to"]))
             reply_ref = other
         records.append({
             "kind": "item", "local_ref": ref, "rel_alias": alias[it["rel"]],
@@ -205,6 +209,9 @@ def import_bundle(path, target) -> dict:
     st = Store(target, create=True)
     rel_map = {}
     items = {}
+    attempt_id_by_ref = {
+        r["local_ref"]: r["attempt_id"] for r in records if r["kind"] == "attempt"
+    }
     for r in records:
         if r["kind"] == "relation":
             rel_map[r["rel_alias"]] = r
@@ -249,12 +256,14 @@ def import_bundle(path, target) -> dict:
                 if r["kind"] != "evidence":
                     continue
                 it = items.get(r.get("item_ref"))
+                att_ref = r.get("attempt_ref")
                 st.db.execute(
                     "INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "
                     "VALUES(?,?,?,?,?,?,?)",
                     (r.get("at_utc") or "", r.get("rel_alias") or "",
                      it["side"] if it else None, it["id"] if it else None,
-                     None, r.get("event") or "", r.get("detail_digest")),
+                     attempt_id_by_ref.get(att_ref) if att_ref else None,
+                     r.get("event") or "", r.get("detail_digest")),
                 )
     except Exception:
         st.close()

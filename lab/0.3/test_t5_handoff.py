@@ -7,6 +7,7 @@ import json
 import shutil
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 import handoff
@@ -14,6 +15,7 @@ from policy import Receiver, utc_plus
 from session import stage
 from store import Store
 from test_store import BODY, ID, Base, offer
+from wire import encode
 
 
 class HandoffTests(Base):
@@ -29,6 +31,14 @@ class HandoffTests(Base):
         k = stage(self.store, "rel-1", "offer", BODY)
         self.store.add_attempt("att-1", "rel-1", "out", k, "sid", "tls-ws-direct",
                                "loopback", "unknown")
+        self.store.add_evidence("rel-1", "attempt", side="out", item_id=k, attempt_id="att-1")
+
+        # rel-1：一条回信（reply_to 指向对面一侧的 out 件 → reply_ref 要跨侧找）
+        stage(self.store, "rel-1", "message", "收到，我看看")
+        self.reply_id = str(uuid.uuid4())
+        self.store.insert_item("rel-1", "in", self.reply_id, "message",
+                               encode({"type": "message", "id": self.reply_id, "text": "好",
+                                       "reply_to": k}), state="stored")
 
         # rel-2：另一段关系，一份 pending offer（没有正文 → 交接包留缺口）
         self.store.add_relationship("rel-2", "c" * 64)
@@ -68,6 +78,15 @@ class HandoffTests(Base):
             # unknown 的 attempt 保留
             att = st2.db.execute("SELECT * FROM attempt WHERE attempt_id='att-1'").fetchone()
             self.assertEqual(att["outcome"], "unknown")
+            # evidence → attempt 的链在导入后还在
+            linked = st2.db.execute(
+                "SELECT COUNT(*) FROM evidence WHERE attempt_id='att-1'"
+            ).fetchone()[0]
+            self.assertGreaterEqual(linked, 1)
+            # reply_ref 跨侧能找回（导出时）
+            recs = info["records"]
+            msg = next(r for r in recs if r["kind"] == "item" and r["id"] == self.reply_id)
+            self.assertIsNotNone(msg["reply_ref"])
             # 旧许可、旧放行不迁
             self.assertEqual(st2.db.execute("SELECT COUNT(*) FROM grant_record").fetchone()[0], 0)
             self.assertEqual(st2.db.execute("SELECT COUNT(*) FROM reserved").fetchone()[0], 0)
