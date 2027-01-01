@@ -32,18 +32,22 @@ def main():
 
         # R 后来取回
         got = d.take(keeper, t1, r_priv, now=NOW + 3600)
-        print("3 R 取回：", got.decode())
+        print("3 R 取回（claimed 租约中）：", got.decode())
+        got2 = d.take(keeper, t1, r_priv, now=NOW + 3601)   # 落盘前崩溃 → 租约内重取
+        print("4 未 confirm 前再取 → 同一内容（可恢复）：", got2 == got)
+        print("  confirm →", d.confirm(keeper, t1, now=NOW + 3602), "；再取 →", end=" ")
         try:
-            d.take(keeper, t1, r_priv, now=NOW + 3601)
+            d.take(keeper, t1, r_priv, now=NOW + 3603)
         except d.Taken:
-            print("4 再取一次 → Taken（一次性）")
+            print("Taken（结清）")
 
         # 过期的
         t2 = d.deposit(keeper, b"stale invite", r_pub, NOW + 10, "过期样例", now=NOW)
         try:
             d.take(keeper, t2, r_priv, now=NOW + 11)
         except d.Expired:
-            print("5 过期 → Expired；状态 =", d.list_deposits(keeper, now=NOW + 11)[1]["state"])
+            by = {m["ticket"]: m["state"] for m in d.list_deposits(keeper, now=NOW + 11)}
+            print("5 过期 → Expired；状态 =", by[t2])
 
         # 保管者不干了
         t3 = d.deposit(keeper, b"refused invite", r_pub, NOW + 86400, "拒保样例", now=NOW)

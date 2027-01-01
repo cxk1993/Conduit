@@ -26,7 +26,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 MAX_PAYLOAD = 64 * 1024   # 合成小邀请的量级
 MAX_ITEMS = 64            # 一个保管目录最多几件
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+LEASE = 600   # 取件租约（秒）：take 后未 confirm 的租期内可重取；confirm 才终局
 
 DDL = """
 CREATE TABLE IF NOT EXISTS deposit(
@@ -35,11 +36,12 @@ CREATE TABLE IF NOT EXISTS deposit(
  size INTEGER NOT NULL CHECK(size >= 0),
  expires_at INTEGER NOT NULL,
  purpose TEXT NOT NULL,
- state TEXT NOT NULL CHECK(state IN ('deposited','taken','expired','refused')),
+ state TEXT NOT NULL CHECK(state IN ('deposited','claimed','taken','expired','refused')),
  created_at INTEGER NOT NULL,
- attempts INTEGER NOT NULL DEFAULT 0
+ attempts INTEGER NOT NULL DEFAULT 0,
+ claim_until INTEGER NOT NULL DEFAULT 0
 ) STRICT;
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 """
 
 
@@ -56,7 +58,11 @@ class NoSuchTicket(DepositError):
 
 
 class Taken(DepositError):
-    """取过了。取件是一次性的。"""
+    """已确认结清（confirmed）。"""
+
+
+class NotTaken(DepositError):
+    """还没取件，不能 confirm。"""
 
 
 class Expired(DepositError):
@@ -166,7 +172,7 @@ def deposit(keeper, payload: bytes, recipient_pub: bytes, expires_at: int,
     try:
         db.execute("BEGIN IMMEDIATE")
         _sweep(db, now_i)  # 先回收已过期槽位，再数 active quota
-        n = db.execute("SELECT COUNT(*) FROM deposit WHERE state='deposited'").fetchone()[0]
+        n = db.execute("SELECT COUNT(*) FROM deposit WHERE state IN ('deposited','claimed')").fetchone()[0]
         if n >= MAX_ITEMS:
             raise Quota("keeper full")
         try:
@@ -188,7 +194,7 @@ def deposit(keeper, payload: bytes, recipient_pub: bytes, expires_at: int,
 
 def _sweep(db, now: int) -> int:
     cur = db.execute(
-        "UPDATE deposit SET state='expired' WHERE state='deposited' AND expires_at <= ?",
+        "UPDATE deposit SET state='expired' WHERE state IN ('deposited','claimed') AND expires_at <= ?",
         (now,),
     )
     return cur.rowcount
@@ -213,7 +219,7 @@ def list_deposits(keeper, *, now=None) -> list[dict]:
         _sweep(db, _now(now))
         db.execute("COMMIT")
         rows = db.execute(
-            "SELECT ticket,size,expires_at,purpose,state,created_at,attempts "
+            "SELECT ticket,size,expires_at,purpose,state,created_at,attempts,claim_until "
             "FROM deposit ORDER BY created_at, ticket"
         ).fetchall()
         return [dict(r) for r in rows]
@@ -222,7 +228,8 @@ def list_deposits(keeper, *, now=None) -> list[dict]:
 
 
 def take(keeper, ticket: str, recipient_priv: bytes, *, now=None) -> bytes:
-    """收件人取件。一次；过期/被拒/取过都给不同的错。口令不对记一次尝试。"""
+    """收件人取件。取到即进入 claimed（租约 LEASE 秒）：租期内可重取（崩溃恢复），
+    租约过了也可重领；confirm 之后才终局 taken。过期/被拒/已结清给不同错；口令不对记一次尝试。"""
     now_i = _now(now)
     db = _conn(keeper)
     try:
@@ -247,12 +254,43 @@ def take(keeper, ticket: str, recipient_priv: bytes, *, now=None) -> bytes:
             db.execute("UPDATE deposit SET attempts=attempts+1 WHERE ticket=?", (ticket,))
             db.execute("COMMIT")
             raise
-        db.execute("UPDATE deposit SET state='taken' WHERE ticket=? AND state='deposited'",
-                   (ticket,))
+        # deposited 或 claimed（租约内重取 / 租约过期重领）都放进 claimed 并续租
+        db.execute("UPDATE deposit SET state='claimed', claim_until=? WHERE ticket=?",
+                   (now_i + LEASE, ticket))
         db.execute("COMMIT")
         return payload
     except DepositError:
         raise
+    finally:
+        db.close()
+
+
+def confirm(keeper, ticket: str, *, now=None) -> str:
+    """收件端把正文写进自己的收件库之后结清。幂等：重复 confirm 返回 already，不产生新责任。
+    还没取件不能确认（NotTaken）。"""
+    db = _conn(keeper)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT state FROM deposit WHERE ticket=?", (ticket,)).fetchone()
+        if row is None:
+            db.execute("ROLLBACK")
+            raise NoSuchTicket(ticket)
+        st = row["state"]
+        if st == "taken":
+            db.execute("ROLLBACK")
+            return "already"
+        if st == "refused":
+            db.execute("ROLLBACK")
+            raise Refused(ticket)
+        if st == "expired":
+            db.execute("ROLLBACK")
+            raise Expired(ticket)
+        if st == "deposited":
+            db.execute("ROLLBACK")
+            raise NotTaken(ticket)
+        db.execute("UPDATE deposit SET state='taken' WHERE ticket=?", (ticket,))
+        db.execute("COMMIT")
+        return "confirmed"
     finally:
         db.close()
 
@@ -266,7 +304,7 @@ def keeper_refuse(keeper, ticket: str) -> None:
         if row is None:
             db.execute("ROLLBACK")
             raise NoSuchTicket(ticket)
-        if row["state"] == "deposited":
+        if row["state"] in ("deposited", "claimed"):
             db.execute("UPDATE deposit SET state='refused' WHERE ticket=?", (ticket,))
         db.execute("COMMIT")
     finally:

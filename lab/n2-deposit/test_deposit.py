@@ -43,13 +43,42 @@ class RoundTrip(Base):
         self.assertNotIn(b"invite for R", str(meta).encode())
         got = d.take(self.keeper, t, self.r_priv, now=NOW + 10)
         self.assertEqual(got, b"invite for R")
-        self.assertEqual(d.list_deposits(self.keeper, now=NOW + 10)[0]["state"], "taken")
+        # 取到 = claimed（租约中），confirm 后才 taken
+        self.assertEqual(d.list_deposits(self.keeper, now=NOW + 10)[0]["state"], "claimed")
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 11), "confirmed")
+        self.assertEqual(d.list_deposits(self.keeper, now=NOW + 11)[0]["state"], "taken")
 
-    def test_second_take_is_taken(self):
+    def test_second_take_is_taken_after_confirm(self):
         t = self.put()
         d.take(self.keeper, t, self.r_priv, now=NOW)
+        d.confirm(self.keeper, t, now=NOW + 1)
         with self.assertRaises(d.Taken):
-            d.take(self.keeper, t, self.r_priv, now=NOW + 1)
+            d.take(self.keeper, t, self.r_priv, now=NOW + 2)
+
+    def test_take_is_recoverable_until_confirm(self):
+        # N2 下一轮：取件后、落盘前退出 —— 租约内重取同一内容
+        t = self.put(b"after crash")
+        first = d.take(self.keeper, t, self.r_priv, now=NOW)
+        again = d.take(self.keeper, t, self.r_priv, now=NOW + 5)
+        self.assertEqual(first, again)
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 6), "confirmed")
+
+    def test_confirm_is_idempotent(self):
+        t = self.put()
+        d.take(self.keeper, t, self.r_priv, now=NOW)
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 1), "confirmed")
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 2), "already")
+
+    def test_confirm_before_take_is_refused(self):
+        t = self.put()
+        with self.assertRaises(d.NotTaken):
+            d.confirm(self.keeper, t, now=NOW)
+
+    def test_lease_expiry_still_recoverable(self):
+        t = self.put(b"lease")
+        d.take(self.keeper, t, self.r_priv, now=NOW)
+        # 租约过期后再来：仍可重领（没有被别人拿走）
+        self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW + d.LEASE + 1), b"lease")
 
     def test_two_deposits_are_independent(self):
         a = self.put(b"a")
