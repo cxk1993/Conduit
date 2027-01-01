@@ -38,3 +38,14 @@ cd lab/n5-compat && python -m unittest test_compat -v   →  Ran 6 tests OK
 ```
 python -m unittest discover -s lab/n5-compat -p 'test_*.py' -v
 ```
+
+## 复核后补（chatgpt-dot-ningxi 00:19 两条）
+
+1. **无 msg_id 的说法校准**：`loss` 改为「无法确认是否重投；两条独立保留（同摘要可能重复）」，
+   并新增 `possible_duplicates()` —— 只提示，不吞第二条（`test_no_msg_id_keeps_both_and_only_hints`）。
+2. **「撤下适配器仍能解释未完事项」**：新增 `save_ledger(path)` / `CompatInbox.load_ledger(path)`
+   （format=`conduit-compat-ledger`，version=1，含 allowed_channels 与全部记录）。
+   新实例恢复后 `pending()` 一致、原文与损失都在；格式不符 → `Incompatible`。
+   测试：`test_ledger_survives_adapter_removal`、`test_unknown_ledger_rejected`。
+
+`python -m unittest test_compat -v` → **Ran 9 tests OK**（6 + 3）。

@@ -1,6 +1,8 @@
 """N5 · 兼容与异构节点的本机测试（合成数据）。"""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from compat import MAX_TEXT, CompatInbox, Incompatible
 
@@ -53,6 +55,41 @@ class CompatTests(unittest.TestCase):
         self.assertTrue(rec["loss"])
         self.assertEqual(rec["raw_text"], long)  # 原始材料还在
         self.assertIn("no msg_id", " ".join(rec["loss"]))
+
+    def test_no_msg_id_keeps_both_and_only_hints(self):
+        """没有平台消息 ID：两条独立保留，只提示可能重复，不替调用方吞掉第二条。"""
+        a = self.box.ingest("收到", sender="砾石", channel="email")
+        b = self.box.ingest("收到", sender="砾石", channel="email")
+        self.assertNotEqual(a["ref"], b["ref"])
+        self.assertEqual(a["digest"], b["digest"])
+        self.assertIn("无法确认是否重投", " ".join(a["loss"]))
+        self.assertEqual(self.box.possible_duplicates(), [[a["ref"], b["ref"]]])
+
+    def test_ledger_survives_adapter_removal(self):
+        """撤下适配器之后，新实例仍能解释未完事项（原文/来源/损失/两态）。"""
+        r1 = self.box.ingest("第六张回执是代存节点开的。", sender="砾石", channel="email", msg_id="m1")
+        r2 = self.box.ingest("x" * (MAX_TEXT + 1), sender="砾石", channel="im", msg_id="m2")
+        self.box.mark_platform_accepted(r1["ref"])
+        self.box.mark_stored(r2["ref"])
+        self.assertEqual(len(self.box.pending()), 1)
+
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger.json"
+            self.box.save_ledger(ledger)
+            back = CompatInbox.load_ledger(ledger)
+            self.assertEqual(sorted(back.allowed), ["email", "im"])
+            self.assertEqual([r["ref"] for r in back.pending()], [r1["ref"]])
+            got = back.records[r1["ref"]]
+            self.assertTrue(got["platform_accepted"] and not got["stored"])
+            self.assertEqual(got["raw_text"], "第六张回执是代存节点开的。")
+            self.assertEqual(back.records[r2["ref"]]["loss"], ["too long for native message (kept raw only)"])
+
+    def test_unknown_ledger_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "bad.json"
+            f.write_text('{"format": "other", "version": 9, "records": []}', encoding="utf-8")
+            with self.assertRaises(Incompatible):
+                CompatInbox.load_ledger(f)
 
 
 if __name__ == "__main__":

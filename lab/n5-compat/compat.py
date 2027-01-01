@@ -2,17 +2,21 @@
 
 一个没有任何 Conduit 实现的伙伴，只能发/收普通文字：
   - 他说的原话原样保存（raw_text 不动）；
-  - 能无损对齐的，转成与本地 message 同形的文本；
+  - 能无损对齐的，转成与本地 message 同形的文本；转不了的记下 loss；
   - 来源与提供者能证明的事实（channel / sender / msg_id / digest）各记各的；
   - 「平台已受理」≠「目的端已保存」：两个状态分开；
   - 同一件事从另一条路重来（同 msg_id）不重复入库、不扩大授权；
-  - 没登记的入口（channel）不得替代 —— 直接 Incompatible。
+  - 没登记的入口（channel）不得替代 —— 直接 Incompatible；
+  - 适配器撤下之后还能解释未完事项：save_ledger / load_ledger。
 """
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 
 MAX_TEXT = 8192
+LEDGER_FORMAT = "conduit-compat-ledger"
 
 
 class Incompatible(ValueError):
@@ -55,7 +59,7 @@ class CompatInbox:
         else:
             loss.append("too long for native message (kept raw only)")
         if msg_id is None:
-            loss.append("no msg_id: 只能按内容判重")
+            loss.append("no msg_id: 无法确认是否重投；两条独立保留（同摘要可能重复）")
         rec = {
             "ref": ref, "channel": channel, "channels": [channel], "sender": sender,
             "msg_id": msg_id, "reply_to": reply_to, "digest": d,
@@ -64,6 +68,18 @@ class CompatInbox:
         }
         self.records[ref] = rec
         return rec
+
+    def possible_duplicates(self):
+        """没有 msg_id 时，只提示「可能重复」，不替调用方下结论。"""
+        seen = {}
+        pairs = []
+        for rec in self.records.values():
+            if rec["msg_id"] is None:
+                seen.setdefault(rec["digest"], []).append(rec["ref"])
+        for refs in seen.values():
+            if len(refs) > 1:
+                pairs.append(refs)
+        return pairs
 
     def mark_platform_accepted(self, ref):
         """平台回了 200 / 已受理 —— 只说明平台收下了，不等于目的端保存。"""
@@ -82,3 +98,28 @@ class CompatInbox:
 
     def pending(self):
         return [r for r in self.records.values() if not r["stored"]]
+
+    # ---- 账本：适配器撤下之后，新实例仍能解释未完事项 ----
+
+    def save_ledger(self, path):
+        payload = {
+            "format": LEDGER_FORMAT,
+            "version": 1,
+            "allowed_channels": sorted(self.allowed),
+            "records": [dict(r) for r in self.records.values()],
+        }
+        Path(path).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return payload
+
+    @classmethod
+    def load_ledger(cls, path):
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        if payload.get("format") != LEDGER_FORMAT or payload.get("version") != 1:
+            raise Incompatible("unknown ledger")
+        box = cls(payload.get("allowed_channels") or [])
+        for r in payload["records"]:
+            box.records[r["ref"]] = r
+            box._seq = max(box._seq, int(r["ref"].split(":")[1]))
+        return box

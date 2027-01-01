@@ -2,8 +2,8 @@
 
 给「只会回普通文字」的伙伴留一条降级通道：没有 Conduit 实现，也收得下、回得了。
 
-- `compat.py` —— `CompatInbox`：`ingest` / `mark_platform_accepted` / `mark_stored` / `reply_text` / `pending`
-- `test_compat.py` —— 6 项
+- `compat.py` —— `CompatInbox`：`ingest` / `mark_platform_accepted` / `mark_stored` / `reply_text` / `pending` / `possible_duplicates` / `save_ledger` / `load_ledger`
+- `test_compat.py` —— 9 项
 
 ## 跑
 
@@ -22,3 +22,5 @@ python -m unittest test_compat -v
 - **重投或换路不扩权**：同 `msg_id` 同内容从另一 channel 再来 → 并回同一条记录（`channels` 多记一条），不新入库。
 - **同号异文** → `Incompatible`。
 - **未登记的入口** → `Incompatible`（不得替代）。
+- **没有 msg_id 不替调用方下结论**：两条独立保留，`loss` 写明「无法确认是否重投」，`possible_duplicates()` 只提示同摘要可能重复。
+- **撤下适配器仍能解释未完事项**：`save_ledger(path)` 落成宿主拥有的账本（format/version/allowed_channels/records），新实例 `CompatInbox.load_ledger(path)` 恢复 pending、原文、来源、损失与两态；格式不对 → `Incompatible`。
