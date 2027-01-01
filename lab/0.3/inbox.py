@@ -33,6 +33,7 @@ def main():
         "disable",
         "freeze",
         "list",
+        "gaps",
         "inspect",
         "text",
         "file",
@@ -94,6 +95,15 @@ def main():
             return {"rel": contact.pair(st, a.own, a.card, a.cert, a.card_hash, a.fingerprint)}
         rel = a.rel
         require(st.relationship(rel), "unknown relation")
+        if op == "gaps":
+            try:
+                rows = st.db.execute(
+                    "SELECT side,id,kind,state,reply_ref,why,rev,stopped "
+                    "FROM handoff_gap WHERE rel=? ORDER BY rowid", (rel,)
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+            return {"gaps": [dict(r) for r in rows]}
         if op == "list":
             rows = st.db.execute(
                 "SELECT side,raw,state,stopped FROM item WHERE rel=? ORDER BY rowid", (rel,)

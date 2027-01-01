@@ -58,10 +58,20 @@ def export_bundle(store, out, *, source_profile: str = "lab-0.3") -> dict:
         })
 
     items = store.db.execute("SELECT * FROM item ORDER BY rel, side, id").fetchall()
-    item_ref, item_by_id = {}, {}
-    for i, it in enumerate(items, 1):          # 先把全部 ref 建好，reply_ref 才能跨侧找
+    try:
+        gaps = store.db.execute(
+            "SELECT rel,side,id,kind,state,reply_ref,why,rev,stopped "
+            "FROM handoff_gap ORDER BY rel, side, id"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        gaps = []
+
+    item_ref = {}
+    for i, it in enumerate(items, 1):          # 完整 item 与缺口一起先建引用表
         item_ref[(it["rel"], it["side"], it["id"])] = f"item:{i}"
-        item_by_id[(it["rel"], it["id"])] = it
+    for k, g in enumerate(gaps, len(items) + 1):
+        item_ref[(g["rel"], g["side"], g["id"])] = f"item:{k}"
+
     for i, it in enumerate(items, 1):
         ref = f"item:{i}"
         m = control(it["raw"])
@@ -87,22 +97,17 @@ def export_bundle(store, out, *, source_profile: str = "lab-0.3") -> dict:
         })
 
     # 导入库里可能还留着「缺口」（没正文的 item，见 handoff_gap 表）：再次导出时带上定位
-    try:
-        gaps = store.db.execute("SELECT * FROM handoff_gap ORDER BY rel, side, id").fetchall()
-    except sqlite3.OperationalError:
-        gaps = []
-    for g in gaps:
-        idx = len(item_ref) + 1
-        ref = f"item:{idx}"
-        item_ref[(g["rel"], g["side"], g["id"])] = ref
+    for k, g in enumerate(gaps, len(items) + 1):
+        ref = f"item:{k}"
+        gd = dict(g)
         reply_ref = None
-        if g["reply_ref"]:
-            reply_ref = (item_ref.get((g["rel"], "out", g["reply_ref"]))
-                         or item_ref.get((g["rel"], "in", g["reply_ref"])))
+        if gd.get("reply_ref"):
+            reply_ref = (item_ref.get((gd["rel"], "out", gd["reply_ref"]))
+                         or item_ref.get((gd["rel"], "in", gd["reply_ref"])))
         records.append({
-            "kind": "item", "local_ref": ref, "rel_alias": alias.get(g["rel"]),
-            "side": g["side"], "id": g["id"], "type": g["kind"], "rev": None,
-            "state": g["state"], "stopped": False,
+            "kind": "item", "local_ref": ref, "rel_alias": alias.get(gd["rel"]),
+            "side": gd["side"], "id": gd["id"], "type": gd["kind"], "rev": gd.get("rev"),
+            "state": gd["state"], "stopped": bool(gd.get("stopped") or 0),
             "reply_ref": reply_ref, "raw_b64": None, "object_ref": None,
         })
 
@@ -257,7 +262,7 @@ def import_bundle(path, target) -> dict:
                 )
             st.db.execute(
                 "CREATE TABLE IF NOT EXISTS handoff_gap (rel TEXT NOT NULL, side TEXT, id TEXT, "
-                "kind TEXT, state TEXT, reply_ref TEXT, why TEXT)"
+                "kind TEXT, state TEXT, reply_ref TEXT, why TEXT, rev TEXT, stopped INTEGER)"
             )
             for r in records:
                 if r["kind"] != "item":
@@ -271,9 +276,10 @@ def import_bundle(path, target) -> dict:
                     if r.get("reply_ref"):
                         reply = id_of.get(r["reply_ref"], r["reply_ref"])
                     st.db.execute(
-                        "INSERT INTO handoff_gap(rel,side,id,kind,state,reply_ref,why) "
-                        "VALUES(?,?,?,?,?,?,?)",
-                        (rel, r["side"], r["id"], r["type"], r["state"], reply, "no raw_b64"),
+                        "INSERT INTO handoff_gap(rel,side,id,kind,state,reply_ref,why,rev,stopped) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                        (rel, r["side"], r["id"], r["type"], r["state"], reply, "no raw_b64",
+                         r.get("rev"), int(bool(r.get("stopped")))),
                     )
                     continue
                 obj = r.get("object_ref")

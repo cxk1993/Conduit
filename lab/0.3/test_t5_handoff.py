@@ -45,6 +45,9 @@ class HandoffTests(Base):
         r2 = Receiver(self.store, "rel-2", ID)
         self.assertEqual(r2.on_offer(offer()), "defer")
 
+        # rel-2：一条完整回复，reply_to 指向那份缺口（完整 item → 缺口的 reply_ref 也要保住）
+        self.reply_to_gap = stage(self.store, "rel-2", "message", "回你", reply_to=ID)
+
     def export_dir(self):
         self.build()
         out = Path(self.tmp.name) / "bundle"
@@ -104,7 +107,7 @@ class HandoffTests(Base):
         out, _ = self.export_dir()
         target = Path(self.tmp.name) / "imported.sqlite"
         res = handoff.import_bundle(out, target)
-        self.assertEqual(res["items"], 4)
+        self.assertEqual(res["items"], 5)
         self.assertEqual(res["gaps"], 1)
 
         out2 = Path(self.tmp.name) / "bundle2"
@@ -122,6 +125,10 @@ class HandoffTests(Base):
               and r["rel_alias"] == gap_items[0]["rel_alias"]]
         self.assertTrue(ev)
         self.assertEqual(ev[0]["item_ref"], ref)
+        self.assertEqual(gap_items[0]["rev"], "r1")        # 已知版本不随接力丢
+        reply = next(r for r in recs2 if r["kind"] == "item"
+                     and r["id"] == self.reply_to_gap and r["raw_b64"] is not None)
+        self.assertEqual(reply["reply_ref"], ref)          # 完整 item 指向缺口的 reply_ref 还在
 
     def test_missing_object_stops_import(self):
         out, man = self.export_dir()
