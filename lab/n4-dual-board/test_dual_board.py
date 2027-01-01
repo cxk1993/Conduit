@@ -482,5 +482,33 @@ class DualBoardTests(unittest.TestCase):
             self.store.rank_feed_cards("reader", "viewer", mode="fixed", budget=2, explore_slots=3)
 
 
+
+    def test_19_cards_unknown_context_never_folded(self):
+        self.store.add_object_version(
+            object_id="obj-A", version_id="v1", title="A",
+            sha256="c" * 64, bytes_len=16, visibility_scope="public",
+            created_at="2027-01-02T00:10:00Z",
+        )
+        self.store.add_object_version(
+            object_id="obj-B", version_id="v1", title="B",
+            sha256="d" * 64, bytes_len=16, visibility_scope="public",
+            created_at="2027-01-02T00:10:01Z",
+        )
+        # Same text, known same object/version -> folds into 1 card
+        self.store.add_message("kA1", "public", "u1", "收到", object_id="obj-A", version_id="v1", verifiable_ref="", created_at="2027-01-02T00:11:00Z")
+        self.store.add_message("kA2", "public", "u2", "收到", object_id="obj-A", version_id="v1", verifiable_ref="", created_at="2027-01-02T00:11:01Z")
+        # Same text, different known object -> separate card
+        self.store.add_message("kB1", "public", "u1", "收到", object_id="obj-B", version_id="v1", verifiable_ref="", created_at="2027-01-02T00:11:02Z")
+        # Same text, missing object_id/version_id -> NEVER folded together
+        self.store.add_message("unk1", "public", "u3", "收到", object_id=None, version_id=None, verifiable_ref="", created_at="2027-01-02T00:11:03Z")
+        self.store.add_message("unk2", "public", "u4", "收到", object_id=None, version_id=None, verifiable_ref="", created_at="2027-01-02T00:11:04Z")
+
+        res = self.store.rank_feed_cards("reader", "viewer", mode="fill", budget=20)
+        groups = {frozenset(c["member_ids"]) for c in res["items"]}
+        self.assertIn(frozenset({"kA1", "kA2"}), groups)
+        self.assertIn(frozenset({"kB1"}), groups)
+        self.assertIn(frozenset({"unk1"}), groups)
+        self.assertIn(frozenset({"unk2"}), groups)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1109,9 +1109,13 @@ class DualBoardStore:
         ]
 
         # 严格仅对同权限域、同对象、同版本、逐字相同的正文折叠；保留全部原始 message_id
-        grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+        grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for r in rows:
-            key = (r["scope_id"], r["object_id"] or "", r["version_id"] or "", r["body"])
+            if r["object_id"] and r["version_id"]:
+                key = ("thread", r["scope_id"], r["object_id"], r["version_id"], r["body"])
+            else:
+                # 缺少可靠讨论/版本定位时不凭同文合并，默认分开展示
+                key = ("standalone", r["message_id"])
             grouped.setdefault(key, []).append(r)
 
         def _make_card(members: list[dict[str, Any]], slot_type: str = "card") -> dict[str, Any]:
@@ -1131,7 +1135,10 @@ class DualBoardStore:
         by_thread: dict[tuple[str, str, str], dict[str, list[list[dict[str, Any]]]]] = {}
         for c in raw_cards:
             first = c[0]
-            th = (first["scope_id"], first["object_id"] or "", first["version_id"] or "")
+            if first["object_id"] and first["version_id"]:
+                th = (first["scope_id"], first["object_id"], first["version_id"])
+            else:
+                th = (first["scope_id"], f"standalone:{first['message_id']}", "")
             by_thread.setdefault(th, {}).setdefault(first["sender_id"], []).append(c)
         rotated = list(self._interleave(self._interleave(s.values()) for s in by_thread.values()))
 
