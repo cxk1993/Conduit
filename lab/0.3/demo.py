@@ -75,6 +75,8 @@ def meet(server, srel, p, client, crel, left=None, right=None, retry=False, cras
     ) as srv:
         try:
             line = srv.stderr.readline()
+            while line and line.startswith("TRACE "):
+                line = srv.stderr.readline()
             if not line.startswith("listening "):
                 raise RuntimeError((line, srv.stderr.read()))
             cli = subprocess.run(

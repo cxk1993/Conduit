@@ -2,10 +2,22 @@
 
 import hashlib
 import json
+import os
 import re
+import sys
+import time
 import uuid
 
 PROTO = "conduit-inbox-lab3"
+
+_TRACE = bool(os.environ.get("CONDUIT_TRACE"))
+
+
+def mark(stage, **kw):
+    """可选阶段标记：CONDUIT_TRACE=1 时打到 stderr（单调时钟）。不改任何判定。"""
+    if _TRACE:
+        extra = "".join(" %s=%s" % (k, v) for k, v in kw.items())
+        print("TRACE %.3f %s%s" % (time.monotonic(), stage, extra), file=sys.stderr, flush=True)
 MAX = 1 << 20
 
 

@@ -10,7 +10,7 @@ from websockets.asyncio.server import ServerConnection, serve
 
 import contact
 from session import exchange
-from wire import MAX, PROTO, decode, digest, identifier, require
+from wire import MAX, PROTO, decode, digest, identifier, mark, require
 
 OPEN_TIMEOUT, CLOSE_TIMEOUT = 5, 2
 HANDSHAKES = 4  # 未认证连接并发上限（节点级，同一进程共用）
@@ -72,11 +72,14 @@ def slot(root):
 
 
 async def run(store, rel, listen, host, port, key=None, retry=False, ready=None, hook=None):
+    mark("run.start", listen=listen)
     require(host == "127.0.0.1" and contact.address(host, port) == "loopback", "loopback demo only")
     require(not retry or key)
     root = store.path.parent
     with lock(root / identifier(rel) / "session.lock"), slot(root):
+        mark("run.locked")
         own, peer = contact.credentials(store, rel)
+        mark("run.creds")
         p = store.relationship(rel)
         # This lock is held by the sole network driver for this relation.
         store.db.execute("DELETE FROM reserved WHERE rel=?", (rel,))
@@ -126,13 +129,18 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
                 tls and ws.subprotocol == PROTO and digest(tls.getpeercert(True)) == p["pin"],
                 "session mismatch",
             )
-            return await exchange(ws, store, rel, key, retry, guard, hook)
+            mark("run.pin.ok")
+            result = await exchange(ws, store, rel, key, retry, guard, hook)
+            mark("run.talk.done")
+            return result
 
         async with asyncio.timeout(25):
+            mark("run.timeout.enter")
             if not listen:
                 async with connect(
                     f"wss://{host}:{port}", server_hostname="inbox.invalid", proxy=None, **opts
                 ) as ws:
+                    mark("run.connected")
                     return await talk(ws)
             ctx.num_tickets = 0
             done = asyncio.get_running_loop().create_future()
@@ -140,6 +148,7 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
 
             async def handler(ws):
                 nonlocal busy
+                mark("run.handler.enter", busy=busy)
                 if busy:
                     await ws.close(1013)
                     return
@@ -155,6 +164,7 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
             async with serve(
                 handler, host, port, origins=[None], create_connection=BoundedConnection, **opts
             ):
+                mark("run.serve.ready")
                 if ready:
                     ready()
                 return await done

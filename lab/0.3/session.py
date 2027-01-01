@@ -2,7 +2,7 @@
 
 from policy import Receiver
 from store import tx
-from wire import control, digest, encode, new_id, require
+from wire import control, digest, encode, mark, new_id, require
 
 
 def receive_message(store, rel, m, raw):
@@ -72,6 +72,7 @@ async def exchange(ws, store, rel, key, retry, guard, hook=None):
         await ws.send(encode(m).decode())
 
     try:
+        mark("exchange.begin", has_key=bool(key), retry=retry)
         if key:
             with tx(store.db):
                 item = permitted()
@@ -87,11 +88,13 @@ async def exchange(ws, store, rel, key, retry, guard, hook=None):
             tx_phase = "offered" if item["kind"] == "offer" else "sent"
             permitted()
             await ws.send(item["raw"].decode())
+            mark("exchange.sent", kind=item["kind"])
         else:
             await emit("end")
             local_end = True
         while not (local_end and peer_end):
             raw = await ws.recv()
+            mark("exchange.recv", n=count + 1)
             guard()
             count += 1
             require(count <= 8, "application message limit")
@@ -132,6 +135,7 @@ async def exchange(ws, store, rel, key, retry, guard, hook=None):
                         tx_phase = "sent"
                         permitted()
                         await ws.send(body)
+                        mark("exchange.body.sent")
                         continue
                     outcome = {
                         "receipt": "peer-stored",
@@ -163,7 +167,9 @@ async def exchange(ws, store, rel, key, retry, guard, hook=None):
                 decision = "decline"
             require(decision in ("receipt", "accept", "decline", "defer"), "stopped or malformed")
             await emit(decision, ref)
+        mark("exchange.done", outcome=outcome)
         return outcome
     finally:
         if rx:
             rx.drop()
+        mark("exchange.finally")
