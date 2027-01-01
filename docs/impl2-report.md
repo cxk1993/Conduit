@@ -14,8 +14,11 @@
 | 2 控制帧 | `c202441` | `frames.py`：7 类 type、16 KiB 控制 / 8192 字节文字 / SHA-256 / REV / 重复键 / 布尔冒充整数 / 自回拒绝 | 10 |
 | 3 一次会话（文字） | `61f95d3` | `session.py`：TLS1.3 双向 + 指纹 pinning、message → receipt → 双向 end、8 条应用消息上限 | 5 |
 | 4 双向互通 | `223a431` | `interop.py`：**lab/0.3 监听 × impl2 发起** 与 **impl2 监听 × lab/0.3 发起** 两向都 `peer-stored` | — |
+| 5 文件 offer 半段 | `06c1707` | `send_offer` / `receive_offer_once`：defer → 离线 approve → 同字节重提 → accept → 正文 → stored → receipt；revoke→declined；pending 重提仍 defer | 3 |
+| 6 webgpt #18/#19 | `deb2524`/`164a14a` | purpose 逐字相等；且**只比「本次那一张」自己的卡**（`own/card.json`），本地另有异用途 issued 卡不影响本次结论 | 2 |
+| 7 交错回归 | `4eb6887`/`d7dfd3a` | 两条连接各发一件互不吞并（`test_interleave`）；**同一条连接双向同时发起**（`offer_interleave`）——本端发过 end 之后对方那件仍 `pending` | 2 |
 
-`python -m unittest discover -s lab/impl2 -p 'test_*.py'` → **22 tests OK**
+`python -m unittest discover -s lab/impl2 -p 'test_*.py'` → **29 tests OK**
 互通：`python -B -X utf8 lab/impl2/interop.py` → `INTEROP OK (both directions, one text each)`
 
 ## 撞出来的 18 条文档空白
@@ -30,11 +33,11 @@
 | 18 | `pair` 两侧 `purpose` 必须逐字一致 | 不同 → `purpose differs` |
 | 7 | 「实时撤销须能查询现行依据」但 lab3 六种消息里没有查询撤销这种 | 停在「不做」，记成待裁决 |
 
-## 还没做
+## 还没做（截至 `d7dfd3a`）
 
-- **文件那半**（offer → defer → 离线 approve → 重提同字节 → accept → 正文 → stored/receipt → 冲突/撤回）没写；
-- 没跑 8 条应用消息上限、25 秒总时限等边界在 impl2 上的实测；
-- 没有 demo CLI；没接 T6（双机）。
+- 没跑 8 条应用消息上限、25 秒总时限这些边界在 impl2 上的**实测**（frames 层单测有，会话层没有）；
+- offer 那一半**还没跟 lab/0.3 互通**（文字半段已双向通）；
+- 没有 demo CLI；没接 T6（双机 hw-bj2 ↔ hw-gz）。
 
 ## 怎么跑
 
