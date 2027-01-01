@@ -123,3 +123,25 @@ SPEC：「每端最多主动发起一件。**没有新件的一端先发 end**�
 判据其实是：发完本方最后一件响应（receipt/decline）之后**立刻**发自己的 end，然后继续读对向。
 文档这句话逻辑上够，但**读的人很容易把自己当成「等待方」**——建议 SPEC 直接写成状态表：
 「谁在什么事件之后必须发 end / 发完仍须读到对向 end 才算收尾」。
+
+
+---
+
+## 第四轮（与 lab/0.3 双向互通）新增 —— 这两条是**真的撞上参考实现**才发现的
+
+### 17. 卡上自签证书必须带 `BasicConstraints`，而且必须 `CA=False`
+
+互通实测（lab/0.3 的 `pair` 直接读我的证书）：
+- 证书带 `BasicConstraints(ca=True)` → `{"error": "ValueError", "detail": "invalid format"}`
+- 证书**没有** `BasicConstraints` → `{"error": "ExtensionNotFound", "detail": "No <class '...BasicConstraints'> extension was found"}`
+- 加 `BasicConstraints(ca=False, critical=True)` → 通过
+
+**SPEC 对自签证书该有什么扩展一个字都没写**（只说了「自签证书 / DER SHA-256 指纹」）。
+另一份实现若按通用习惯自签（常见 CA:TRUE 或干脆不加扩展），**必被参考实现拒**。
+这条应当写进 SPEC 的「建立关系」节；同时提醒：互通性依赖了参考实现的具体校验细节。
+
+### 18. `pair` 时两边卡上的 `purpose` 必须**逐字一致**
+
+用 lab 的 `pair` 绑定我的卡时，卡上 `purpose` 与它本地登记的 purpose 不同 → `{"error": "ValueError", "detail": "purpose differs"}`。
+SPEC 只说「发件前另核目的、对象和网络」「只核对证书仍不能证明卡上的用途和入口得到认可」，
+没说要「两侧 purpose 完全相等」。这是一条隐藏的强约束。
