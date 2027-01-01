@@ -1,0 +1,116 @@
+# impl2 · 联系卡与绑定的测试（合成数据，无网络）
+
+import datetime
+import json
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+import cards
+from cards import CardError, decode_card, encode_card
+from node import Node
+
+
+class CardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.a = Node(root / "A" / "state.sqlite", create=True)
+        self.addCleanup(self.a.close)
+        self.b = Node(root / "B" / "state.sqlite", create=True)
+        self.addCleanup(self.b.close)
+        self.issued = cards.issue(self.a, "甲", "一次校样复核", [("127.0.0.1", 18443)])
+        self.card_path = Path(self.issued["path"])
+        self.cert_path = Path(self.issued["public"])
+
+    def card(self):
+        return json.loads(self.card_path.read_text(encoding="utf-8"))
+
+    def bind(self, node):
+        return cards.bind(node, str(uuid.uuid4()), self.card_path, self.cert_path,
+                          self.issued["card_hash"], self.issued["fingerprint"])
+
+    def test_issue_is_self_valid_and_candidates_disabled(self):
+        card = decode_card(self.card_path.read_bytes())
+        self.assertEqual(card["kind"], "contact-card")
+        self.assertEqual(card["purpose"], "一次校样复核")
+        self.assertEqual(len(card["entries"]), 1)
+        rel = self.bind(self.b)
+        row = self.b.db.execute("SELECT * FROM relationship WHERE rel=?", (rel,)).fetchone()
+        self.assertEqual(row["phase"], "active")
+        ep = self.b.db.execute("SELECT * FROM endpoint WHERE rel=?", (rel,)).fetchone()
+        self.assertEqual(ep["enabled"], 0)          # 候选入口，未逐项确认
+        self.assertEqual(ep["local_scope"], "loopback")
+        cards.enable_endpoint(self.b, rel, "127.0.0.1", 18443)
+        self.assertEqual(self.b.db.execute(
+            "SELECT enabled FROM endpoint WHERE rel=?", (rel,)).fetchone()[0], 1)
+
+    def test_wrong_digest_or_fingerprint_refused(self):
+        with self.assertRaises(CardError):
+            cards.bind(self.b, str(uuid.uuid4()), self.card_path, self.cert_path,
+                       "f" * 64, self.issued["fingerprint"])
+        other = cards.issue(self.a, "甲", "另一次工作", [])
+        with self.assertRaises(CardError):
+            cards.bind(self.b, str(uuid.uuid4()), self.card_path, Path(other["public"]),
+                       self.issued["card_hash"], other["fingerprint"])
+
+    def test_card_consumed_once(self):
+        self.bind(self.b)
+        with self.assertRaises(CardError):
+            self.bind(self.b)
+
+    def test_same_id_different_bytes_stops(self):
+        self.bind(self.b)
+        forged = dict(self.card())
+        forged["purpose"] = "被改过的用途"
+        self.card_path.write_bytes(encode_card(forged))
+        with self.assertRaises(CardError):          # 摘要先挡住；即使补摘要也会撞同号异文
+            cards.bind(self.b, str(uuid.uuid4()), self.card_path, self.cert_path,
+                       cards.digest(self.card_path.read_bytes()), self.issued["fingerprint"])
+
+    def test_expired_card_rejected_equal_is_expired(self):
+        late = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+        c = self.card()
+        c["expires"] = late.strftime("%Y-%m-%dT%H:%M:%SZ")
+        raw = encode_card(c)
+        with self.assertRaises(CardError):
+            decode_card(raw, at=late)              # 等于截止点即过期
+
+    def test_shape_rules(self):
+        base = self.card()
+        bad_cases = {
+            "extra field": dict(base, colour="red"),
+            "bad v": dict(base, v="1"),
+            "zero fingerprint": dict(base, peer_fingerprint="0" * 64),
+            "host not IPv4": dict(base, entries=[{"transport": "tls-ws", "host": "localhost", "port": 1}] ),
+            "port bool": dict(base, entries=[{"transport": "tls-ws", "host": "127.0.0.1", "port": True}]),
+            "transport": dict(base, entries=[{"transport": "carrier-pigeon", "host": "127.0.0.1", "port": 1}]),
+            "name too long": dict(base, peer_name="很" * 300),
+            "empty purpose": dict(base, purpose="   "),
+        }
+        for label, card in bad_cases.items():
+            with self.subTest(label=label):
+                with self.assertRaises(CardError):
+                    decode_card(encode_card(card))
+        dup = ('{"v":1,"v":1,"kind":"contact-card","card_id":"%s","peer_fingerprint":"%s",'
+               '"peer_name":"甲","entries":[],"purpose":"x","expires":"2099-01-01T00:00:00Z"}'
+               % (base["card_id"], base["peer_fingerprint"]))
+        with self.assertRaises(CardError):         # 重复键
+            decode_card(dup.encode("utf-8"))
+
+    def test_freeze_revokes_and_disables(self):
+        rel = self.bind(self.b)
+        cards.enable_endpoint(self.b, rel, "127.0.0.1", 18443)
+        cards.freeze(self.b, rel)
+        self.assertEqual(self.b.db.execute(
+            "SELECT phase,epoch FROM relationship WHERE rel=?", (rel,)).fetchone()[0], "frozen")
+        self.assertEqual(self.b.db.execute(
+            "SELECT COUNT(*) FROM endpoint WHERE rel=? AND enabled=1", (rel,)).fetchone()[0], 0)
+        self.assertEqual(self.b.db.execute(
+            "SELECT state FROM contacts WHERE rel=?", (rel,)).fetchone()[0], "revoked")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
