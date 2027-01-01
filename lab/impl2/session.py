@@ -228,3 +228,206 @@ async def receive_once(node, own: str, rel: str, host: str, port: int, *, allow=
             ready()
         return await done
 
+
+# ---------------------------------------------------------------------------
+# 文件那一半：offer → defer → 离线 approve → 重提 → accept → 正文 → receipt
+# ---------------------------------------------------------------------------
+
+
+def _item(node, rel, side, mid):
+    return node.db.execute("SELECT * FROM item WHERE rel=? AND side=? AND id=?",
+                           (rel, side, mid)).fetchone()
+
+
+def approve_offer(node, rel: str, mid: str) -> None:
+    with node.txn():
+        cur = node.db.execute(
+            "UPDATE item SET state='approved' WHERE rel=? AND side='in' AND id=? AND state='pending'",
+            (rel, mid))
+        if cur.rowcount != 1:
+            raise SessionError("not pending")
+
+
+def revoke_offer(node, rel: str, mid: str) -> None:
+    with node.txn():
+        cur = node.db.execute(
+            "UPDATE item SET state='revoked' WHERE rel=? AND side='in' AND id=? "
+            "AND state IN ('pending','approved')", (rel, mid))
+        if cur.rowcount != 1:
+            raise SessionError("not pending or approved")
+
+
+def _set_state(node, rel, side, mid, state):
+    with node.txn():
+        node.db.execute("UPDATE item SET state=? WHERE rel=? AND side=? AND id=?",
+                        (state, rel, side, mid))
+
+
+async def _open(node, own, rel, host, port, *, listen=False):
+    """建好（客户端连接 / 服务端监听）的公共部分由两个函数各自写；这里只放 opts。"""
+    raise NotImplementedError
+
+
+async def send_offer(node, own: str, rel: str, host: str, port: int, data: bytes = b"",
+                     *, rev: str = "r1", mid: str | None = None):
+    """发一份文件提议；重提时传 mid（同一编号、同一原字节）。"""
+    import json
+
+    if mid is None:
+        mid = frames.new_id()
+        obj = {"type": "offer", "id": mid, "rev": rev, "size": len(data), "sha256": digest(data)}
+        raw = frames.encode(obj)
+        frames.decode(raw)
+        with node.txn():
+            node.db.execute(
+                "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) VALUES(?,?,?,?,?,?,?,0)",
+                (rel, "out", mid, "offer", raw, data, "ready"))
+        first = True
+    else:
+        row = _item(node, rel, "out", mid)
+        if row is None or row["kind"] != "offer":
+            raise SessionError("unknown offer")
+        raw, data = bytes(row["raw"]), bytes(row["bytes"])
+        first = False
+
+    opts = dict(ssl=_ctx(node, own, rel, listen=False), subprotocols=[PROTOCOL], compression=None,
+                max_size=frames.MAX_CONTROL, max_queue=4, open_timeout=HANDSHAKE_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT)
+    async with asyncio.timeout(TOTAL_TIMEOUT):
+        async with connect(f"wss://{host}:{port}", **opts) as ws:
+            _check_peer(node, rel, ws)
+            await ws.send(raw.decode())
+            got = None
+            while got is None:
+                msg = await ws.recv()
+                if isinstance(msg, bytes):
+                    raise SessionError("unexpected body")
+                ctrl = frames.decode(msg.encode())
+                kind = ctrl["type"]
+                if kind == "end":
+                    continue
+                if ctrl.get("reply_to") != mid:
+                    raise SessionError("reply_to mismatch")
+                if kind == "defer":
+                    _set_state(node, rel, "out", mid, "deferred")
+                    got = "deferred"
+                elif kind == "decline":
+                    _set_state(node, rel, "out", mid, "declined")
+                    got = "declined"
+                elif kind == "accept":
+                    if first:
+                        raise SessionError("accepted on first offer without defer")
+                    await ws.send(data)
+                    # 等 receipt / decline
+                    while got is None:
+                        msg = await ws.recv()
+                        if isinstance(msg, bytes):
+                            raise SessionError("unexpected body")
+                        c2 = frames.decode(msg.encode())
+                        if c2["type"] == "end":
+                            continue
+                        if c2.get("reply_to") != mid:
+                            raise SessionError("reply_to mismatch")
+                        if c2["type"] == "receipt" and c2.get("stage") == "stored":
+                            _set_state(node, rel, "out", mid, "peer-stored")
+                            got = "peer-stored"
+                        elif c2["type"] == "decline":
+                            _set_state(node, rel, "out", mid, "declined")
+                            got = "declined"
+                        else:
+                            raise SessionError("unexpected response")
+            await ws.send(frames.encode({"type": "end", "id": frames.new_id()}).decode())
+            await _read_until_end(ws, 0)
+            return {"state": got, "id": mid}
+
+
+async def receive_offer_once(node, own: str, rel: str, host: str, port: int, *, ready=None):
+    """监听一轮：收 offer → 记录 pending 回 defer；若已 approve → accept → 收正文 → stored → receipt。"""
+    done = asyncio.get_running_loop().create_future()
+    busy = False
+
+    async def handler(ws):
+        nonlocal busy
+        if busy:
+            await ws.close(1013)
+            return
+        busy = True
+        try:
+            _check_peer(node, rel, ws)
+            seen = 0
+            mid = None
+            accepting = None
+            ended = False
+            while True:
+                msg = await ws.recv()
+                seen += 1
+                if seen > MAX_PER_ROUND:
+                    raise SessionError("application message limit")
+                if isinstance(msg, bytes):
+                    if accepting is None:
+                        raise SessionError("unexpected body")
+                    row = _item(node, rel, "in", accepting)
+                    want = frames.decode(bytes(row["raw"]))
+                    if len(msg) != want["size"] or digest(msg) != want["sha256"]:
+                        raise SessionError("body mismatch")
+                    with node.txn():
+                        node.db.execute(
+                            "UPDATE item SET bytes=?, state='stored' WHERE rel=? AND side='in' AND id=?",
+                            (msg, rel, accepting))
+                    await ws.send(frames.encode({"type": "receipt", "id": frames.new_id(),
+                                                "reply_to": accepting, "stage": "stored"}).decode())
+                    accepting = None
+                    continue
+                ctrl = frames.decode(msg.encode())
+                if ctrl["type"] == "end":
+                    if not ended:
+                        await ws.send(frames.encode({"type": "end", "id": frames.new_id()}).decode())
+                        ended = True
+                    break
+                if ctrl["type"] != "offer":
+                    raise SessionError("only offer in this step")
+                mid = ctrl["id"]
+                raw = frames.encode(ctrl)
+                row = _item(node, rel, "in", mid)
+                if row is None:
+                    with node.txn():
+                        node.db.execute(
+                            "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) "
+                            "VALUES(?,?,?,?,?,NULL,'pending',0)",
+                            (rel, "in", mid, "offer", raw))
+                    await ws.send(frames.encode({"type": "defer", "id": frames.new_id(),
+                                                "reply_to": mid}).decode())
+                elif bytes(row["raw"]) != raw:
+                    with node.txn():
+                        node.db.execute(
+                            "INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "
+                            "VALUES(?,?,?,?,NULL,'conflict',?)", (_z(), rel, "in", mid, digest(raw)))
+                    await ws.send(frames.encode({"type": "decline", "id": frames.new_id(),
+                                                "reply_to": mid}).decode())
+                elif row["state"] == "approved":
+                    accepting = mid
+                    await ws.send(frames.encode({"type": "accept", "id": frames.new_id(),
+                                                "reply_to": mid}).decode())
+                elif row["state"] == "pending":
+                    # 还没决定：同号同字节重提，仍然是 defer（不能当 decline）
+                    await ws.send(frames.encode({"type": "defer", "id": frames.new_id(),
+                                                "reply_to": mid}).decode())
+                elif row["state"] == "stored":
+                    await ws.send(frames.encode({"type": "receipt", "id": frames.new_id(),
+                                                "reply_to": mid, "stage": "stored"}).decode())
+                else:
+                    await ws.send(frames.encode({"type": "decline", "id": frames.new_id(),
+                                                "reply_to": mid}).decode())
+            if not done.done():
+                done.set_result(mid)
+        except Exception as exc:
+            if not done.done():
+                done.set_exception(exc)
+
+    opts = dict(ssl=_ctx(node, own, rel, listen=True), subprotocols=[PROTOCOL], compression=None,
+                max_size=frames.MAX_CONTROL, max_queue=4, open_timeout=HANDSHAKE_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT)
+    async with serve(handler, host, port, origins=[None], **opts):
+        if ready:
+            ready()
+        return await done
