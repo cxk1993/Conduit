@@ -1,10 +1,18 @@
 """N5 · 兼容与异构节点的本机测试（合成数据）。"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from compat import MAX_TEXT, CompatInbox, Incompatible
+from compat import (
+    LEDGER_FORMAT,
+    LEDGER_VERSION,
+    LEGACY_V1_LOSS_NOTE,
+    MAX_TEXT,
+    CompatInbox,
+    Incompatible,
+)
 
 
 class CompatTests(unittest.TestCase):
@@ -97,6 +105,210 @@ class CompatTests(unittest.TestCase):
             self.box.mark_platform_accepted("ref:999")
         with self.assertRaises(Incompatible):
             self.box.mark_stored("ref:999")
+
+    # ---- N5 Block A · 来源编号域与原件版本 ----
+
+    def test_block_a_distinct_sources_same_id_same_text_stay_separate(self):
+        """两位不同来源同 msg_id=1、同文“同意”、各答不同工作；甲已 stored，乙重投不产生第三待办。"""
+        a = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="email",
+            msg_id="1",
+            reply_to="work-a",
+            version="v1",
+        )
+        self.box.mark_stored(a["ref"])
+
+        b = self.box.ingest(
+            "同意",
+            sender="beta",
+            source_scope="scope:beta",
+            channel="email",
+            msg_id="1",
+            reply_to="work-b",
+            version="v1",
+        )
+        b_retry = self.box.ingest(
+            "同意",
+            sender="beta",
+            source_scope="scope:beta",
+            channel="im",
+            msg_id="1",
+            reply_to="work-b",
+            version="v1",
+        )
+
+        self.assertNotEqual(a["ref"], b["ref"])
+        self.assertIs(b, b_retry)
+        self.assertEqual(b["channels"], ["email", "im"])
+        self.assertTrue(a["stored"])
+        self.assertFalse(b["stored"])
+        self.assertEqual([r["reply_to"] for r in self.box.pending()], ["work-b"])
+
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger_v2.json"
+            payload = self.box.save_ledger(ledger)
+            self.assertEqual(payload["version"], LEDGER_VERSION)
+            back = CompatInbox.load_ledger(ledger)
+            self.assertEqual(len(back.records), 2)
+            self.assertEqual(
+                {r["reply_to"] for r in back.records.values()},
+                {"work-a", "work-b"},
+            )
+            self.assertEqual([r["reply_to"] for r in back.pending()], ["work-b"])
+            self.assertEqual(back.records[a["ref"]]["source_scope"], "scope:alpha")
+            self.assertEqual(back.records[b["ref"]]["source_scope"], "scope:beta")
+            self.assertEqual(back.records[a["ref"]]["version"], "v1")
+            self.assertEqual(back.records[b["ref"]]["version"], "v1")
+
+    def test_block_a_default_scope_uses_sender_without_explicit_scope(self):
+        """未显式传 source_scope 时按 sender 隔离，不同来源同 msg_id=1 仍不吞并。"""
+        a = self.box.ingest("同意", sender="甲", channel="email", msg_id="1", reply_to="work-a")
+        self.box.mark_stored(a["ref"])
+        b = self.box.ingest("同意", sender="乙", channel="email", msg_id="1", reply_to="work-b")
+        self.assertNotEqual(a["ref"], b["ref"])
+        self.assertTrue(a["stored"])
+        self.assertFalse(b["stored"])
+        self.assertFalse(a["source_scope_explicit"])
+        self.assertFalse(b["source_scope_explicit"])
+
+    def test_block_a_explicit_shared_scope_keeps_original_merge_contract(self):
+        """显式声明同一 source_scope 时，换 sender 仍视为同编号域且不扩权。"""
+        a = self.box.ingest(
+            "同意", sender="s1", source_scope="shared:room-1", channel="email", msg_id="m1", reply_to="work-a"
+        )
+        b = self.box.ingest(
+            "同意", sender="s2", source_scope="shared:room-1", channel="im", msg_id="m1", reply_to="work-a"
+        )
+        self.assertIs(a, b)
+        self.assertEqual(a["sender"], "s1")
+        self.assertEqual(a["channels"], ["email", "im"])
+        self.assertFalse(a["stored"])
+
+    # ---- N5 Block B · 同域同号下回复目标 / 版本冲突 ----
+
+    def test_block_b_reply_to_conflict_does_not_inherit_stored(self):
+        """同域同号同文但 reply_to 改变：不继承首件 stored，单独保留待核冲突记录。"""
+        first = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="email",
+            msg_id="1",
+            reply_to="work-a",
+            version="v1",
+        )
+        self.box.mark_stored(first["ref"])
+
+        conflict = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="im",
+            msg_id="1",
+            reply_to="work-b",
+            version="v1",
+        )
+        # 对冲突候选的真实重投仍幂等，不产生第三条
+        conflict_retry = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="email",
+            msg_id="1",
+            reply_to="work-b",
+            version="v1",
+        )
+
+        self.assertNotEqual(first["ref"], conflict["ref"])
+        self.assertIs(conflict, conflict_retry)
+        self.assertEqual(conflict["channels"], ["im", "email"])
+        self.assertTrue(first["stored"])
+        self.assertFalse(conflict["stored"])
+        self.assertTrue(conflict["needs_review"])
+        self.assertEqual(conflict["conflict_of"], first["ref"])
+        self.assertEqual(conflict["conflict_reason"], "reply_to_changed")
+        self.assertEqual(len(self.box.conflicts()), 1)
+        self.assertEqual([r["ref"] for r in self.box.pending()], [conflict["ref"]])
+
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger_conflict.json"
+            self.box.save_ledger(ledger)
+            back = CompatInbox.load_ledger(ledger)
+            proj = back.project_for_board()
+            by_ref = {p["ref"]: p for p in proj}
+            self.assertTrue(by_ref[first["ref"]]["stored"])
+            self.assertFalse(by_ref[first["ref"]]["needs_review"])
+            self.assertFalse(by_ref[conflict["ref"]]["stored"])
+            self.assertTrue(by_ref[conflict["ref"]]["needs_review"])
+            self.assertEqual(by_ref[conflict["ref"]]["reply_to"], "work-b")
+            self.assertEqual(by_ref[conflict["ref"]]["conflict_of"], first["ref"])
+
+    def test_block_b_version_conflict_does_not_inherit_stored(self):
+        """同域同号同文但 version 改变：保留候选修订与待核状态，不继承首件 stored。"""
+        first = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="email",
+            msg_id="2",
+            reply_to="work-a",
+            version="rev-1",
+        )
+        self.box.mark_stored(first["ref"])
+
+        rev2 = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="email",
+            msg_id="2",
+            reply_to="work-a",
+            version="rev-2",
+        )
+
+        self.assertNotEqual(first["ref"], rev2["ref"])
+        self.assertTrue(first["stored"])
+        self.assertFalse(rev2["stored"])
+        self.assertTrue(rev2["needs_review"])
+        self.assertEqual(rev2["conflict_reason"], "version_changed")
+        self.assertEqual(rev2["version"], "rev-2")
+
+    def test_legacy_v1_ledger_loads_and_marks_unknown(self):
+        """读取旧版 v1 账本时，不凭空还原已吞并项，显式标注未知条件。"""
+        legacy = {
+            "format": LEDGER_FORMAT,
+            "version": 1,
+            "allowed_channels": ["email"],
+            "records": [
+                {
+                    "ref": "ref:1",
+                    "channel": "email",
+                    "channels": ["email"],
+                    "sender": "alpha",
+                    "msg_id": "1",
+                    "reply_to": "work-a",
+                    "digest": "abc",
+                    "raw_text": "同意",
+                    "converted": {"type": "message", "text": "同意"},
+                    "loss": [],
+                    "platform_accepted": True,
+                    "stored": True,
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "v1.json"
+            f.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+            back = CompatInbox.load_ledger(f)
+            got = back.records["ref:1"]
+            self.assertIsNone(got["source_scope"])
+            self.assertIsNone(got["version"])
+            self.assertFalse(got["source_scope_explicit"])
+            self.assertFalse(got["needs_review"])
+            self.assertIn(LEGACY_V1_LOSS_NOTE, got["loss"])
 
 
 if __name__ == "__main__":
