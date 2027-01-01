@@ -136,9 +136,20 @@ def _aad(ticket: str, expires_at: int) -> bytes:
 # ---------- 保管目录 ----------
 
 def init_keeper(path) -> Path:
+    """只建新库；既有库版本不符（比如 v1）就拒绝，不擅自改 version 也不迁移。v2 已存在则幂等返回。"""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path / "state.sqlite", isolation_level=None, timeout=5)
+    dbp = path / "state.sqlite"
+    if dbp.exists():
+        conn = sqlite3.connect(dbp, timeout=5)
+        try:
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn.close()
+        if ver != SCHEMA_VERSION:
+            raise DepositError(f"existing keeper schema v{ver} != v{SCHEMA_VERSION}; use a new path")
+        return path
+    db = sqlite3.connect(dbp, isolation_level=None, timeout=5)
     db.executescript(DDL)
     db.close()
     return path
@@ -194,7 +205,7 @@ def deposit(keeper, payload: bytes, recipient_pub: bytes, expires_at: int,
 
 def _sweep(db, now: int) -> int:
     cur = db.execute(
-        "UPDATE deposit SET state='expired' WHERE state IN ('deposited','claimed') AND expires_at <= ?",
+        "UPDATE deposit SET state='expired' WHERE state='deposited' AND expires_at <= ?",
         (now,),
     )
     return cur.rowcount
@@ -244,7 +255,9 @@ def take(keeper, ticket: str, recipient_priv: bytes, *, now=None) -> bytes:
         if row["state"] == "refused":
             db.execute("ROLLBACK")
             raise Refused(ticket)
-        if row["state"] == "expired" or row["expires_at"] <= now_i:
+        if row["state"] == "claimed":
+            pass  # 已取到过：期限只管首次取件；租约与结清不受 expires_at 限制
+        elif row["expires_at"] <= now_i:
             db.execute("UPDATE deposit SET state='expired' WHERE ticket=?", (ticket,))
             db.execute("COMMIT")
             raise Expired(ticket)

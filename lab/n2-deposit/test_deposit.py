@@ -193,5 +193,42 @@ class LifecycleContract(Base):
         self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW), b"one")
 
 
+class LeaseContract20270102(Base):
+    """2027-01-02 Dot 静态观察：期限与 confirm 的一致性、init_keeper 不偷改 v1。"""
+
+    def test_confirm_after_expires_at_still_closes_claimed(self):
+        t = self.put(b"late confirm", expires=NOW + 60)
+        d.take(self.keeper, t, self.r_priv, now=NOW + 1)      # claimed
+        # 过了 expires_at：sweep 不碰 claimed；confirm 仍可结清
+        self.assertEqual(d.sweep_expired(self.keeper, now=NOW + 61), 0)
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 61), "confirmed")
+
+    def test_claimed_survives_sweep_and_can_be_retaken_after_expiry(self):
+        t = self.put(b"still mine", expires=NOW + 60)
+        d.take(self.keeper, t, self.r_priv, now=NOW + 1)
+        self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW + 61), b"still mine")
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 62), "confirmed")
+
+    def test_init_keeper_refuses_old_schema(self):
+        import sqlite3 as sq
+        old = Path(self.tmp.name) / "oldkeeper"
+        old.mkdir()
+        db = sq.connect(old / "state.sqlite")
+        db.execute("CREATE TABLE deposit(ticket TEXT PRIMARY KEY)")
+        db.execute("PRAGMA user_version=1")
+        db.commit(); db.close()
+        with self.assertRaises(d.DepositError):
+            d.init_keeper(old)
+        db = sq.connect(old / "state.sqlite")
+        try:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)  # 没被偷改
+        finally:
+            db.close()
+
+    def test_init_keeper_is_idempotent_for_v2(self):
+        again = d.init_keeper(self.keeper)
+        self.assertEqual(again, Path(self.keeper))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
