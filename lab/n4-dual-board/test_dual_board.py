@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from board import DecisionDeclinedError, DualBoardStore
+from board import DecisionDeclinedError, DualBoardError, DualBoardStore
 
 
 class DualBoardTests(unittest.TestCase):
@@ -415,6 +415,71 @@ class DualBoardTests(unittest.TestCase):
         self.assertEqual(hyb["misfolded_corrections"], 0)
         self.assertEqual(hyb["budget_missed_corrections"], 2)
         self.assertEqual(hyb["leaked_items"], 0)
+
+
+
+    def test_15_cards_never_misfold_plain_objection(self):
+        # 18条同组纯文本 + 1条单字不同的纯文本异议（无 is_correction / verifiable_ref）
+        self.store.add_object_version(
+            object_id="obj_tbl", version_id="v1", title="tbl",
+            sha256="b" * 64, bytes_len=128, visibility_scope="public",
+            created_at="2027-01-02T00:00:00Z",
+        )
+        for i in range(18):
+            self.store.add_message(
+                f"ok_{i:02d}", "public", "alice", "第二行没问题",
+                object_id="obj_tbl", version_id="v1", origin_group="table",
+                is_correction=False, verifiable_ref="", created_at=f"2027-01-02T00:01:{i:02d}Z",
+            )
+        self.store.add_message(
+            "obj_fix", "public", "alice", "你们第二行把毫秒写成秒了",
+            object_id="obj_tbl", version_id="v1", origin_group="table",
+            is_correction=False, verifiable_ref="", created_at="2027-01-02T00:00:30Z",
+        )
+        res = self.store.rank_feed_cards("reader", "viewer", mode="fill", budget=10)
+        all_member_ids = {mid for card in res["items"] for mid in card["member_ids"]}
+        self.assertIn("obj_fix", all_member_ids)
+        self.assertEqual(res["total_card_count"], 3)
+        self.assertTrue({"ok_00", "ok_17", "obj_fix"}.issubset(all_member_ids))
+
+    def test_16_cards_revoke_and_zero_budget(self):
+        self.store.add_message("p_sec", "private:ops", "ops", "私密消息", created_at="2027-01-02T00:00:01Z")
+        zero = self.store.rank_feed_cards("ops_bob", "ops", mode="fill", budget=0)
+        self.assertEqual(zero["items"], [])
+        self.store.revoke_grant("g_ops_priv", "test_revoke")
+        after = self.store.rank_feed_cards("ops_bob", "ops", mode="fill", budget=10, seen_ids={"p_sec"})
+        all_ids = {mid for card in after["items"] for mid in card["member_ids"]}
+        self.assertNotIn("p_sec", all_ids)
+
+    def test_17_cards_pagination_exhausts_without_repeat(self):
+        for i in range(5):
+            self.store.add_message(
+                f"pg_{i}", "public", f"u{i}", f"独立内容 {i}",
+                created_at=f"2027-01-02T00:02:0{i}Z",
+            )
+        seen = set()
+        got = []
+        while True:
+            page = self.store.rank_feed_cards("reader", "viewer", mode="fill", budget=2, seen_ids=seen)
+            if not page["items"]:
+                break
+            for card in page["items"]:
+                got.append(card["message_id"])
+                seen.update(card["member_ids"])
+        self.assertEqual(len(got), len(set(got)))
+        self.assertTrue({f"pg_{i}" for i in range(5)}.issubset(set(got)))
+
+    def test_18_cards_fixed_mode_and_validation(self):
+        for i in range(4):
+            self.store.add_message(
+                f"fx_{i}", "public", f"s{i}", f"讨论 {i}",
+                created_at=f"2027-01-02T00:03:0{i}Z",
+            )
+        res = self.store.rank_feed_cards("reader", "viewer", mode="fixed", budget=4, explore_slots=2)
+        self.assertEqual(len(res["items"]), 4)
+        self.assertEqual(sum(1 for x in res["items"] if x["slot_type"] == "explore"), 2)
+        with self.assertRaises(DualBoardError):
+            self.store.rank_feed_cards("reader", "viewer", mode="fixed", budget=2, explore_slots=3)
 
 
 if __name__ == "__main__":

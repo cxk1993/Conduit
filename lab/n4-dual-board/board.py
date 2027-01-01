@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import json
 import re
 import sqlite3
@@ -1047,3 +1048,143 @@ class DualBoardStore:
                 "leaked_items": leaked,
             }
         return report
+
+    # ---------- PR #8 对照策略：严格原件折叠 + 讨论/来源双层轮换（可选，不改变 rank_feed 默认契约） ----------
+
+    @staticmethod
+    def _interleave(groups):
+        queues = deque(deque(g) for g in groups if g)
+        while queues:
+            q = queues.popleft()
+            yield q.popleft()
+            if q:
+                queues.append(q)
+
+    def rank_feed_cards(
+        self,
+        principal_id: str,
+        role_name: str,
+        mode: str = "fill",
+        budget: int = 10,
+        explore_slots: int = 2,
+        seen_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """严格按 (scope_id, object_id, version_id, body) 逐字折叠可见原件，保留全部 member_ids，提供 fill / fixed 轮换分页。
+
+        - 先按当前角色授权与非 declined 过滤，再折叠、计数与排序。
+        - seen_ids 由调用方在实际展示后推进（展现 != 已读，不自动发回执）。
+        - 返回 grant_epoch / data_epoch 供调用方在撤权或数据变更后重置快照。
+        """
+        if budget < 0:
+            raise DualBoardError("budget must be >= 0")
+        if mode not in ("fill", "fixed"):
+            raise DualBoardError(f"Unknown card rotation mode: {mode}")
+        if mode == "fixed" and not (0 <= explore_slots <= budget):
+            raise DualBoardError("explore_slots must be in [0, budget] for fixed mode")
+
+        seen = set(seen_ids or ())
+        g_epoch = self.grant_epoch()
+        d_epoch = self.data_epoch()
+        allowed = self.allowed_scopes(principal_id, role_name)
+        if not allowed or budget == 0:
+            return {
+                "mode": mode,
+                "items": [],
+                "unseen_card_count": 0,
+                "total_card_count": 0,
+                "grant_epoch": g_epoch,
+                "data_epoch": d_epoch,
+            }
+
+        ph = ",".join("?" for _ in allowed)
+        rows = [
+            dict(r)
+            for r in self.conn.execute(
+                f"SELECT message_id, object_id, version_id, scope_id, sender_id, origin_group, kind, body, "
+                f"is_correction, verifiable_ref, decision_status, created_at "
+                f"FROM messages WHERE scope_id IN ({ph}) AND decision_status != 'declined' "
+                f"ORDER BY created_at ASC, message_id ASC",
+                allowed,
+            ).fetchall()
+        ]
+
+        # 严格仅对同权限域、同对象、同版本、逐字相同的正文折叠；保留全部原始 message_id
+        grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+        for r in rows:
+            key = (r["scope_id"], r["object_id"] or "", r["version_id"] or "", r["body"])
+            grouped.setdefault(key, []).append(r)
+
+        def _make_card(members: list[dict[str, Any]], slot_type: str = "card") -> dict[str, Any]:
+            rep = members[0]
+            return {
+                **rep,
+                "member_ids": [m["message_id"] for m in members],
+                "visible_dup_count": len(members),
+                "grants_permission": False,
+                "slot_type": slot_type,
+            }
+
+        raw_cards = list(grouped.values())
+        unseen_cards = [c for c in raw_cards if not any(m["message_id"] in seen for m in c)]
+
+        # 双层轮换：先讨论 (scope, object, version)，再来源 (sender_id)
+        by_thread: dict[tuple[str, str, str], dict[str, list[list[dict[str, Any]]]]] = {}
+        for c in raw_cards:
+            first = c[0]
+            th = (first["scope_id"], first["object_id"] or "", first["version_id"] or "")
+            by_thread.setdefault(th, {}).setdefault(first["sender_id"], []).append(c)
+        rotated = list(self._interleave(self._interleave(s.values()) for s in by_thread.values()))
+
+        # 主列表排序：基于已过滤的 rows 计算 sender_freq，保持确定性
+        sender_freq: dict[str, int] = {}
+        for r in rows:
+            sender_freq[r["sender_id"]] = sender_freq.get(r["sender_id"], 0) + 1
+        main_ranked = sorted(
+            raw_cards,
+            key=lambda c: (
+                1 if c[0]["verifiable_ref"] else 0,
+                sender_freq[c[0]["sender_id"]],
+                c[-1]["created_at"],
+                c[-1]["message_id"],
+            ),
+            reverse=True,
+        )
+
+        selected: list[dict[str, Any]] = []
+        picked: set[str] = set()
+        if mode == "fill":
+            for c in main_ranked + rotated:
+                if len(selected) >= budget:
+                    break
+                rep_id = c[0]["message_id"]
+                if rep_id not in picked and not any(m["message_id"] in seen for m in c):
+                    selected.append(_make_card(c, "main" if c in main_ranked else "rotate"))
+                    picked.add(rep_id)
+        else:
+            reserve: list[dict[str, Any]] = []
+            if explore_slots:
+                for c in rotated:
+                    rep_id = c[0]["message_id"]
+                    if not any(m["message_id"] in seen for m in c):
+                        reserve.append(_make_card(c, "explore"))
+                        picked.add(rep_id)
+                        if len(reserve) == explore_slots:
+                            break
+            main_part: list[dict[str, Any]] = []
+            for c in main_ranked:
+                if len(main_part) + len(reserve) >= budget:
+                    break
+                rep_id = c[0]["message_id"]
+                if rep_id not in picked and not any(m["message_id"] in seen for m in c):
+                    main_part.append(_make_card(c, "main"))
+                    picked.add(rep_id)
+            selected = main_part + reserve
+
+        return {
+            "mode": mode,
+            "items": selected,
+            "unseen_card_count": len(unseen_cards),
+            "total_card_count": len(raw_cards),
+            "grant_epoch": g_epoch,
+            "data_epoch": d_epoch,
+        }
