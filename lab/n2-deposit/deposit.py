@@ -1,0 +1,264 @@
+"""Conduit N2 · 错峰与代存（本地实验，合成数据）。
+
+三方永不同时在线：
+  寄件人 S  → deposit → 保管目录 K ← take ← 收件人 R
+保管者只知道取件代号、大小、期限、委托范围和状态，看不到内容
+（内容用收件人公钥封装，保管者没有私钥）。
+
+状态：deposited → taken | expired | refused
+"""
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import (
+    X25519PrivateKey,
+    X25519PublicKey,
+)
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+MAX_PAYLOAD = 64 * 1024   # 合成小邀请的量级
+MAX_ITEMS = 64            # 一个保管目录最多几件
+SCHEMA_VERSION = 1
+
+DDL = """
+CREATE TABLE IF NOT EXISTS deposit(
+ ticket TEXT PRIMARY KEY,
+ blob BLOB NOT NULL,
+ size INTEGER NOT NULL CHECK(size >= 0),
+ expires_at INTEGER NOT NULL,
+ purpose TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('deposited','taken','expired','refused')),
+ created_at INTEGER NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0
+) STRICT;
+PRAGMA user_version=1;
+"""
+
+
+class DepositError(Exception):
+    pass
+
+
+class KeeperGone(DepositError):
+    """保管目录没了（保管者下线或跑了）。"""
+
+
+class NoSuchTicket(DepositError):
+    pass
+
+
+class Taken(DepositError):
+    """取过了。取件是一次性的。"""
+
+
+class Expired(DepositError):
+    pass
+
+
+class Refused(DepositError):
+    """保管者拒绝继续保管。"""
+
+
+class BadKey(DepositError):
+    """口令不对、密文坏了、或 aad 不符。次数记在 attempts。"""
+
+
+class Quota(DepositError):
+    pass
+
+
+def _now(now) -> int:
+    return int(time.time()) if now is None else int(now)
+
+
+# ---------- 密钥 ----------
+
+def new_keypair() -> tuple[bytes, bytes]:
+    """(私钥 32B, 公钥 32B)，raw 字节。"""
+    priv = X25519PrivateKey.generate()
+    return (
+        priv.private_bytes(serialization.Encoding.Raw,
+                           serialization.PrivateFormat.Raw,
+                           serialization.NoEncryption()),
+        priv.public_key().public_bytes(serialization.Encoding.Raw,
+                                       serialization.PublicFormat.Raw),
+    )
+
+
+def _seal(recipient_pub: bytes, payload: bytes, aad: bytes) -> bytes:
+    eph = X25519PrivateKey.generate()
+    shared = eph.exchange(X25519PublicKey.from_public_bytes(recipient_pub))
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+               info=b"conduit-n2-deposit").derive(shared)
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, payload, aad)
+    return (eph.public_key().public_bytes(serialization.Encoding.Raw,
+                                          serialization.PublicFormat.Raw)
+            + nonce + ct)
+
+
+def _open(recipient_priv: bytes, blob: bytes, aad: bytes) -> bytes:
+    if len(blob) < 32 + 12 + 16:
+        raise BadKey("blob too short")
+    eph_pub, nonce, ct = blob[:32], blob[32:44], blob[44:]
+    priv = X25519PrivateKey.from_private_bytes(recipient_priv)
+    shared = priv.exchange(X25519PublicKey.from_public_bytes(eph_pub))
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+               info=b"conduit-n2-deposit").derive(shared)
+    try:
+        return AESGCM(key).decrypt(nonce, ct, aad)
+    except InvalidTag as e:
+        raise BadKey("cannot open") from e
+
+
+def _aad(ticket: str, expires_at: int) -> bytes:
+    return f"n2-v1|{ticket}|{int(expires_at)}".encode()
+
+
+# ---------- 保管目录 ----------
+
+def init_keeper(path) -> Path:
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path / "state.sqlite", isolation_level=None, timeout=5)
+    db.executescript(DDL)
+    db.close()
+    return path
+
+
+def _conn(keeper) -> sqlite3.Connection:
+    path = Path(keeper) / "state.sqlite"
+    if not path.exists():
+        raise KeeperGone(str(keeper))
+    db = sqlite3.connect(path, isolation_level=None, timeout=5)
+    db.execute("PRAGMA synchronous=FULL")
+    db.row_factory = sqlite3.Row
+    if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        db.close()
+        raise DepositError("keeper schema version mismatch")
+    return db
+
+
+def deposit(keeper, payload: bytes, recipient_pub: bytes, expires_at: int,
+            purpose: str, *, now=None, ticket: str | None = None) -> str:
+    """寄件人放入一份密封件。返回取件代号（就是保管者能看到的那个号）。"""
+    if len(payload) > MAX_PAYLOAD:
+        raise Quota("payload too large")
+    expires_at = int(expires_at)
+    if expires_at <= _now(now):
+        raise Expired("already expired")
+    ticket = ticket or secrets.token_hex(16)
+    blob = _seal(recipient_pub, payload, _aad(ticket, expires_at))
+    db = _conn(keeper)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        n = db.execute("SELECT COUNT(*) FROM deposit WHERE state='deposited'").fetchone()[0]
+        if n >= MAX_ITEMS:
+            raise Quota("keeper full")
+        db.execute(
+            "INSERT INTO deposit(ticket,blob,size,expires_at,purpose,state,created_at) "
+            "VALUES(?,?,?,?,?,'deposited',?)",
+            (ticket, blob, len(payload), expires_at, purpose, _now(now)),
+        )
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        db.close()
+        raise
+    db.close()
+    return ticket
+
+
+def _sweep(db, now: int) -> int:
+    cur = db.execute(
+        "UPDATE deposit SET state='expired' WHERE state='deposited' AND expires_at < ?",
+        (now,),
+    )
+    return cur.rowcount
+
+
+def sweep_expired(keeper, *, now=None) -> int:
+    db = _conn(keeper)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        n = _sweep(db, _now(now))
+        db.execute("COMMIT")
+        return n
+    finally:
+        db.close()
+
+
+def list_deposits(keeper, *, now=None) -> list[dict]:
+    """保管者视角：只有号、大小、期限、范围、状态。没有内容。"""
+    db = _conn(keeper)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        _sweep(db, _now(now))
+        db.execute("COMMIT")
+        rows = db.execute(
+            "SELECT ticket,size,expires_at,purpose,state,created_at,attempts "
+            "FROM deposit ORDER BY created_at, ticket"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        db.close()
+
+
+def take(keeper, ticket: str, recipient_priv: bytes, *, now=None) -> bytes:
+    """收件人取件。一次；过期/被拒/取过都给不同的错。口令不对记一次尝试。"""
+    now_i = _now(now)
+    db = _conn(keeper)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM deposit WHERE ticket=?", (ticket,)).fetchone()
+        if row is None:
+            db.execute("ROLLBACK")
+            raise NoSuchTicket(ticket)
+        if row["state"] == "taken":
+            db.execute("ROLLBACK")
+            raise Taken(ticket)
+        if row["state"] == "refused":
+            db.execute("ROLLBACK")
+            raise Refused(ticket)
+        if row["state"] == "expired" or row["expires_at"] < now_i:
+            db.execute("UPDATE deposit SET state='expired' WHERE ticket=?", (ticket,))
+            db.execute("COMMIT")
+            raise Expired(ticket)
+        try:
+            payload = _open(recipient_priv, bytes(row["blob"]), _aad(ticket, row["expires_at"]))
+        except BadKey:
+            db.execute("UPDATE deposit SET attempts=attempts+1 WHERE ticket=?", (ticket,))
+            db.execute("COMMIT")
+            raise
+        db.execute("UPDATE deposit SET state='taken' WHERE ticket=? AND state='deposited'",
+                   (ticket,))
+        db.execute("COMMIT")
+        return payload
+    except DepositError:
+        raise
+    finally:
+        db.close()
+
+
+def keeper_refuse(keeper, ticket: str) -> None:
+    """保管者可以不干了：只说这一件不保管，内容原样留着等主人处理或清理。"""
+    db = _conn(keeper)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT state FROM deposit WHERE ticket=?", (ticket,)).fetchone()
+        if row is None:
+            db.execute("ROLLBACK")
+            raise NoSuchTicket(ticket)
+        if row["state"] == "deposited":
+            db.execute("UPDATE deposit SET state='refused' WHERE ticket=?", (ticket,))
+        db.execute("COMMIT")
+    finally:
+        db.close()
