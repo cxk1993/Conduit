@@ -4,7 +4,7 @@
 `deposit / list / take / expire / refuse` 状态机，密封用 X25519 ECDH → HKDF-SHA256 → AES-256-GCM（合成，不是 CMS）。
 
 ```
-python test_deposit.py     # 12 tests OK
+python test_deposit.py     # 16 tests OK
 python demo.py             # 6 步演示 → N2 LOCAL OK
 ```
 
@@ -20,8 +20,15 @@ python demo.py             # 6 步演示 → N2 LOCAL OK
 | `keeper_refuse(keeper, ticket)` | 保管者 | 不干了，这件不再保管 → `refused` |
 | `sweep_expired(keeper, now=…)` | 保管者 | 把到期的标成 `expired` |
 
-状态机：`deposited → taken | expired | refused`；错误类：`Taken` / `Expired` / `Refused` / `BadKey` / `Quota` / `NoSuchTicket` / `KeeperGone`。
+状态机：`deposited → taken | expired | refused`；错误类：`Taken` / `Expired` / `Refused` / `BadKey` / `Quota` / `NoSuchTicket` / `KeeperGone` / `AlreadyExists`。
 口令不对（`BadKey`）只记 `attempts+1`，状态仍是 `deposited`。ticket 绑定在 aad 里（`n2-v1|ticket|expires_at`），换号不能解。
+
+### 生命周期合同（2027-01-01 依据 Dot 复核 F1/F2/F3 定死）
+
+- **期限半开区间 `[created_at, expires_at)`**：`now < expires_at` 有效；`now >= expires_at` 即过期。
+  `deposit`（`expires_at <= now` 拒）、`sweep_expired` / `list_deposits`（`expires_at <= now` 标 expired）、`take`（`expires_at <= now` 给 `Expired`）三处同口径；边界 T−1 / T / T+1 有测试。
+- **`deposit` 先回收过期槽位再数 quota**：同一事务内先 sweep（`expires_at <= now`），再数 `state='deposited'`；自然过期不 sweep 也不会把 quota 占满（旧记录保留为 `expired`，不删）。
+- **显式 `ticket` 撞号 → `AlreadyExists`（DepositError 子类）**：不覆盖原记录、原记录仍可取；不再抛裸 `sqlite3.IntegrityError`。同号重试不幂等返回（不比较内容，语义上是冲突）。
 
 ## 对应 NEXT.md 的验收点
 

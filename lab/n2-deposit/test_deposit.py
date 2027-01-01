@@ -124,5 +124,44 @@ class Failures(Base):
             self.put(expires=NOW - 1)
 
 
+class LifecycleContract(Base):
+    """Dot 复核 77b5911 的 F1/F2/F3 合同（2027-01-01 凝析修）。"""
+
+    def test_expiry_boundary_half_open(self):
+        # 期限语义：[created, expires_at) 有效；now == expires_at 即过期
+        T = NOW + 60
+        with self.assertRaises(d.Expired):
+            d.deposit(self.keeper, b"x", self.r_pub, T, "p", now=T)
+        t_ok = d.deposit(self.keeper, b"ok", self.r_pub, T, "p", now=T - 1)
+        self.assertEqual(d.take(self.keeper, t_ok, self.r_priv, now=T - 1), b"ok")
+        t_exp = d.deposit(self.keeper, b"late", self.r_pub, T, "p", now=T - 1)
+        with self.assertRaises(d.Expired):
+            d.take(self.keeper, t_exp, self.r_priv, now=T)
+        self.assertEqual(d.list_deposits(self.keeper, now=T)[0]["state"], "expired")
+
+    def test_sweep_boundary_at_T(self):
+        T = NOW + 60
+        d.deposit(self.keeper, b"x", self.r_pub, T, "p", now=T - 1)
+        self.assertEqual(d.sweep_expired(self.keeper, now=T - 1), 0)
+        self.assertEqual(d.sweep_expired(self.keeper, now=T), 1)
+
+    def test_deposit_reclaims_expired_slots(self):
+        for _ in range(d.MAX_ITEMS):
+            d.deposit(self.keeper, b"x", self.r_pub, NOW + 10, "p", now=NOW)
+        with self.assertRaises(d.Quota):
+            d.deposit(self.keeper, b"one more", self.r_pub, NOW + 10, "p", now=NOW)
+        t = d.deposit(self.keeper, b"fresh", self.r_pub, NOW + 100, "p", now=NOW + 11)
+        states = [m["state"] for m in d.list_deposits(self.keeper, now=NOW + 11)]
+        self.assertEqual(states.count("deposited"), 1)
+        self.assertEqual(states.count("expired"), d.MAX_ITEMS)
+        self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW + 12), b"fresh")
+
+    def test_duplicate_ticket_is_business_error(self):
+        t = d.deposit(self.keeper, b"one", self.r_pub, NOW + 3600, "p", now=NOW, ticket="a" * 32)
+        with self.assertRaises(d.AlreadyExists):
+            d.deposit(self.keeper, b"two", self.r_pub, NOW + 3600, "p", now=NOW, ticket="a" * 32)
+        self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW), b"one")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

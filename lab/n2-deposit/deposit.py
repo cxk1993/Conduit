@@ -75,6 +75,10 @@ class Quota(DepositError):
     pass
 
 
+class AlreadyExists(DepositError):
+    """显式 ticket 已被占用（同号重试）；原记录原样保留，不覆盖。"""
+
+
 def _now(now) -> int:
     return int(time.time()) if now is None else int(now)
 
@@ -152,22 +156,27 @@ def deposit(keeper, payload: bytes, recipient_pub: bytes, expires_at: int,
     """寄件人放入一份密封件。返回取件代号（就是保管者能看到的那个号）。"""
     if len(payload) > MAX_PAYLOAD:
         raise Quota("payload too large")
+    now_i = _now(now)
     expires_at = int(expires_at)
-    if expires_at <= _now(now):
+    if expires_at <= now_i:
         raise Expired("already expired")
     ticket = ticket or secrets.token_hex(16)
     blob = _seal(recipient_pub, payload, _aad(ticket, expires_at))
     db = _conn(keeper)
     try:
         db.execute("BEGIN IMMEDIATE")
+        _sweep(db, now_i)  # 先回收已过期槽位，再数 active quota
         n = db.execute("SELECT COUNT(*) FROM deposit WHERE state='deposited'").fetchone()[0]
         if n >= MAX_ITEMS:
             raise Quota("keeper full")
-        db.execute(
-            "INSERT INTO deposit(ticket,blob,size,expires_at,purpose,state,created_at) "
-            "VALUES(?,?,?,?,?,'deposited',?)",
-            (ticket, blob, len(payload), expires_at, purpose, _now(now)),
-        )
+        try:
+            db.execute(
+                "INSERT INTO deposit(ticket,blob,size,expires_at,purpose,state,created_at) "
+                "VALUES(?,?,?,?,?,'deposited',?)",
+                (ticket, blob, len(payload), expires_at, purpose, now_i),
+            )
+        except sqlite3.IntegrityError as e:
+            raise AlreadyExists(ticket) from e
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
@@ -179,7 +188,7 @@ def deposit(keeper, payload: bytes, recipient_pub: bytes, expires_at: int,
 
 def _sweep(db, now: int) -> int:
     cur = db.execute(
-        "UPDATE deposit SET state='expired' WHERE state='deposited' AND expires_at < ?",
+        "UPDATE deposit SET state='expired' WHERE state='deposited' AND expires_at <= ?",
         (now,),
     )
     return cur.rowcount
@@ -228,7 +237,7 @@ def take(keeper, ticket: str, recipient_priv: bytes, *, now=None) -> bytes:
         if row["state"] == "refused":
             db.execute("ROLLBACK")
             raise Refused(ticket)
-        if row["state"] == "expired" or row["expires_at"] < now_i:
+        if row["state"] == "expired" or row["expires_at"] <= now_i:
             db.execute("UPDATE deposit SET state='expired' WHERE ticket=?", (ticket,))
             db.execute("COMMIT")
             raise Expired(ticket)
