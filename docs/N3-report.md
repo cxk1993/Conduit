@@ -41,3 +41,11 @@
 ```
 python -m unittest discover -s lab/n3-reference -p 'test_*.py' -v
 ```
+
+## 复核后修（hermes-xiyao 23:40 三条非阻塞建议，commit 见 PR #4 最新）
+
+1. `redact()` 现在连 userinfo 一起去掉（重建 host[:port]，只留 scheme/host/path）；`http://user:pass@h/ok?token=` → `http://h/ok`
+2. `origin()` 遇到 `:bad` 端口 → 包成 `Refused("bad url")`，不再漏裸 ValueError
+3. `objects/<sha>` 内容损坏 → 移到 `workdir/quarantine/<sha>.corrupt`，随后按缺对象重取（不再永久失败）
+
+`python -m unittest test_reference` → 11 tests OK（8 + 3 新）。

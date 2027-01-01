@@ -161,6 +161,27 @@ class ReferenceTests(unittest.TestCase):
         self.assertNotIn("SECRET", redact(url))
         self.assertEqual(redact(url), self.base + "/ok")
 
+    def test_redact_drops_userinfo(self):
+        url = "http://user:pass@127.0.0.1:%d/ok?token=SECRET" % self.port
+        out = redact(url)
+        self.assertNotIn("user", out)
+        self.assertNotIn("pass", out)
+        self.assertNotIn("SECRET", out)
+        self.assertEqual(out, self.base + "/ok")
+
+    def test_bad_port_is_refused(self):
+        with self.assertRaises(Refused):
+            origin("http://127.0.0.1:bad/ok")
+
+    def test_corrupt_object_quarantined_and_refetched(self):
+        ROUTES["/ok"] = serve(PAYLOAD)
+        self.assertEqual(fetch(self.ref(), self.work, self.allowed)["state"], "stored")
+        (self.work / "objects" / SHA).write_bytes(b"junk")     # 损坏
+        r = fetch(self.ref(), self.work, self.allowed)          # 隔离后自动重取
+        self.assertEqual(r["state"], "stored")
+        self.assertEqual((self.work / "objects" / SHA).read_bytes(), PAYLOAD)
+        self.assertTrue((self.work / "quarantine" / (SHA + ".corrupt")).exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -25,14 +25,25 @@ def origin(url):
     u = urllib.parse.urlsplit(url)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise Refused("bad url")
-    port = u.port or (443 if u.scheme == "https" else 80)
-    return (u.scheme, u.hostname.lower(), port)
+    try:
+        port = u.port
+    except ValueError:                     # :bad 端口 -> 仍抛 Refused，不漏出裸 ValueError
+        raise Refused("bad url") from None
+    return (u.scheme, u.hostname.lower(), port or (443 if u.scheme == "https" else 80))
 
 
 def redact(url):
-    """带权限的查询串不写进记录：只留 scheme/netloc/path。"""
+    """带权限的东西不写进记录：去掉 userinfo 与查询串，只留 scheme/host[:port]/path。"""
     u = urllib.parse.urlsplit(url)
-    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, "", ""))
+    host = u.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    netloc = host + (":%d" % port if port else "")
+    return urllib.parse.urlunsplit((u.scheme, netloc, u.path, "", ""))
 
 
 def make_reference(url, *, sha256, size, version=None):
@@ -85,7 +96,10 @@ def fetch(ref, workdir, allowed, *, max_size=None, timeout=TIMEOUT):
         data = final.read_bytes()
         if len(data) == size and hashlib.sha256(data).hexdigest() == sha:
             return {"state": "present", "sha256": sha, "bytes": size}
-        raise Refused("object file corrupt")
+        # 损坏对象：移到隔离区，不留在 objects/ 让以后每次 fetch 都失败
+        quarantine = workdir / "quarantine"
+        quarantine.mkdir(parents=True, exist_ok=True)
+        final.replace(quarantine / (sha + ".corrupt"))
 
     part = tmp_dir / (sha + ".part")
     start = part.stat().st_size if part.exists() else 0
