@@ -65,13 +65,16 @@ class HandoffTests(Base):
         target = Path(self.tmp.name) / "imported.sqlite"
         res = handoff.import_bundle(out, target)
         self.assertEqual(sorted(res["relationships"]), ["R1", "R2"])
+        rel1 = res["relationships"]["R1"]
+        self.assertEqual(str(uuid.UUID(rel1)), rel1)      # F4：落库关系是合法 UUID
+        self.assertEqual(res["gaps"], 1)                  # rel-2 的 pending offer 是缺口
         st2 = Store(target)
         try:
-            for rel in ("R1", "R2"):
+            for rel in res["relationships"].values():
                 self.assertEqual(st2.relationship(rel)["phase"], "readonly")
             # 已存文件在，字节一致
             row = st2.db.execute(
-                "SELECT * FROM item WHERE rel='R1' AND side='in' AND id=?", (ID,)
+                "SELECT * FROM item WHERE rel=? AND side='in' AND id=?", (rel1, ID)
             ).fetchone()
             self.assertEqual(row["state"], "stored")
             self.assertEqual(bytes(row["bytes"]), BODY)
@@ -92,9 +95,33 @@ class HandoffTests(Base):
             self.assertEqual(st2.db.execute("SELECT COUNT(*) FROM reserved").fetchone()[0], 0)
             # 只读：不能 stage
             with self.assertRaises(ValueError):
-                stage(st2, "R1", "message", "blocked in readonly")
+                stage(st2, rel1, "message", "blocked in readonly")
         finally:
             st2.close()
+
+    def test_gap_survives_second_handoff(self):
+        """F5：缺口（没正文的 pending）导入后再导出仍带着定位。"""
+        out, _ = self.export_dir()
+        target = Path(self.tmp.name) / "imported.sqlite"
+        res = handoff.import_bundle(out, target)
+        self.assertEqual(res["items"], 4)
+        self.assertEqual(res["gaps"], 1)
+
+        out2 = Path(self.tmp.name) / "bundle2"
+        st2 = Store(target)
+        try:
+            handoff.export_bundle(st2, out2)
+        finally:
+            st2.close()
+        info2 = handoff.inspect_bundle(out2)
+        recs2 = info2["records"]
+        gap_items = [r for r in recs2 if r["kind"] == "item" and r["raw_b64"] is None]
+        self.assertEqual(len(gap_items), 1)
+        ref = gap_items[0]["local_ref"]
+        ev = [r for r in recs2 if r["kind"] == "evidence" and r.get("event") == "pending"
+              and r["rel_alias"] == gap_items[0]["rel_alias"]]
+        self.assertTrue(ev)
+        self.assertEqual(ev[0]["item_ref"], ref)
 
     def test_missing_object_stops_import(self):
         out, man = self.export_dir()
@@ -148,6 +175,24 @@ class HandoffTests(Base):
         (out / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
         with self.assertRaises(ValueError):
             handoff.inspect_bundle(out)
+
+    def test_cli_can_list_imported_relation(self):
+        """F4：导入后的合法 UUID 关系，普通 CLI list/inspect 读得了。"""
+        import subprocess
+        import sys
+
+        out, _ = self.export_dir()
+        root = Path(self.tmp.name) / "TAKEOVER"
+        root.mkdir()
+        res = handoff.import_bundle(out, root / "state.sqlite")
+        rel1 = res["relationships"]["R1"]
+        cp = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(Path(__file__).with_name("inbox.py")),
+             "--root", str(root), "list", rel1],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("items", cp.stdout)
 
 
 if __name__ == "__main__":

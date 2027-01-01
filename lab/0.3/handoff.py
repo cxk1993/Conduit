@@ -10,6 +10,8 @@ import base64
 import hashlib
 import json
 import re
+import sqlite3
+import uuid
 from pathlib import Path
 
 from wire import control, digest
@@ -82,6 +84,26 @@ def export_bundle(store, out, *, source_profile: str = "lab-0.3") -> dict:
             "side": it["side"], "id": it["id"], "type": it["kind"], "rev": m.get("rev"),
             "state": it["state"], "stopped": bool(it["stopped"]),
             "reply_ref": reply_ref, "raw_b64": raw_b64, "object_ref": object_ref,
+        })
+
+    # 导入库里可能还留着「缺口」（没正文的 item，见 handoff_gap 表）：再次导出时带上定位
+    try:
+        gaps = store.db.execute("SELECT * FROM handoff_gap ORDER BY rel, side, id").fetchall()
+    except sqlite3.OperationalError:
+        gaps = []
+    for g in gaps:
+        idx = len(item_ref) + 1
+        ref = f"item:{idx}"
+        item_ref[(g["rel"], g["side"], g["id"])] = ref
+        reply_ref = None
+        if g["reply_ref"]:
+            reply_ref = (item_ref.get((g["rel"], "out", g["reply_ref"]))
+                         or item_ref.get((g["rel"], "in", g["reply_ref"])))
+        records.append({
+            "kind": "item", "local_ref": ref, "rel_alias": alias.get(g["rel"]),
+            "side": g["side"], "id": g["id"], "type": g["kind"], "rev": None,
+            "state": g["state"], "stopped": False,
+            "reply_ref": reply_ref, "raw_b64": None, "object_ref": None,
         })
 
     seen_obj = set()
@@ -199,8 +221,18 @@ def inspect_bundle(path) -> dict:
     return {"manifest": manifest, "records": records}
 
 
+def _rel_uuid(alias: str) -> str:
+    """包内代号（R1）→ 合法 UUID（uuid5 派生，确定性）。"""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "conduit-handoff/" + alias))
+
+
 def import_bundle(path, target) -> dict:
-    """只读导入到新目录的新库里。不带许可、地址、预留。"""
+    """只读导入到新目录的新库里。不带许可、地址、预留。
+
+    关系落库用合法 UUID（由 alias 派生），返回 alias→uuid 映射；
+    这样导入之后普通 CLI（list / inspect）也用得了。
+    没有 raw_b64 的 item（缺口）保留定位元数据（handoff_gap 表），再次导出仍会带上。
+    """
     from store import Store
 
     info = inspect_bundle(path)
@@ -208,60 +240,75 @@ def import_bundle(path, target) -> dict:
     target = Path(target)
     st = Store(target, create=True)
     rel_map = {}
-    items = {}
-    attempt_id_by_ref = {
-        r["local_ref"]: r["attempt_id"] for r in records if r["kind"] == "attempt"
-    }
+    attempt_id_by_ref = {r["local_ref"]: r["attempt_id"] for r in records if r["kind"] == "attempt"}
+    id_of = {r["local_ref"]: r.get("id") for r in records if r["kind"] == "item"}
     for r in records:
         if r["kind"] == "relation":
             rel_map[r["rel_alias"]] = r
+    rel_uuid = {a: _rel_uuid(a) for a in rel_map}
+    ref_index = {}    # local_ref -> (rel_uuid, side, id)：完整 item 与缺口都算
+    n_items = n_gaps = 0
     try:
         with st.db:
-            for alias, r in rel_map.items():
+            for alias in rel_map:
                 st.db.execute(
                     "INSERT INTO relationship(rel,pin,phase,epoch,disclose_stored) VALUES(?,?,?,?,?)",
-                    (alias, "0" * 64, "readonly", int(r.get("epoch") or 1), 0),
+                    (rel_uuid[alias], "0" * 64, "readonly", int(rel_map[alias].get("epoch") or 1), 0),
                 )
+            st.db.execute(
+                "CREATE TABLE IF NOT EXISTS handoff_gap (rel TEXT NOT NULL, side TEXT, id TEXT, "
+                "kind TEXT, state TEXT, reply_ref TEXT, why TEXT)"
+            )
             for r in records:
                 if r["kind"] != "item":
                     continue
+                rel = rel_uuid[r["rel_alias"]]
                 raw = base64.b64decode(r["raw_b64"]) if r.get("raw_b64") else None
-                items[r["local_ref"]] = r
+                ref_index[r["local_ref"]] = (rel, r["side"], r["id"])
                 if raw is None:
-                    continue  # 缺口：没有原件就留空，不伪造
+                    n_gaps += 1
+                    reply = None
+                    if r.get("reply_ref"):
+                        reply = id_of.get(r["reply_ref"], r["reply_ref"])
+                    st.db.execute(
+                        "INSERT INTO handoff_gap(rel,side,id,kind,state,reply_ref,why) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        (rel, r["side"], r["id"], r["type"], r["state"], reply, "no raw_b64"),
+                    )
+                    continue
                 obj = r.get("object_ref")
-                data = None
-                if obj:
-                    data = (Path(path) / "objects" / obj).read_bytes()
+                data = (Path(path) / "objects" / obj).read_bytes() if obj else None
                 st.db.execute(
                     "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) "
                     "VALUES(?,?,?,?,?,?,?,?)",
-                    (r["rel_alias"], r["side"], r["id"], r["type"], raw, data,
+                    (rel, r["side"], r["id"], r["type"], raw, data,
                      r["state"], int(bool(r.get("stopped")))),
                 )
+                n_items += 1
             for r in records:
                 if r["kind"] != "attempt":
                     continue
-                it = items.get(r.get("item_ref"))
-                if not it:
+                idx = ref_index.get(r.get("item_ref"))
+                if not idx:
                     continue
+                rel, side, iid = idx
                 st.db.execute(
                     "INSERT INTO attempt(attempt_id,rel,side,id,session_id,adapter,"
                     "endpoint_ref,outcome,body_attempts) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (r["attempt_id"], it["rel_alias"], it["side"], it["id"], "handoff",
+                    (r["attempt_id"], rel, side, iid, "handoff",
                      r.get("route_class") or "", "handoff", r.get("outcome") or "unknown",
                      int(r.get("body_attempts") or 0)),
                 )
             for r in records:
                 if r["kind"] != "evidence":
                     continue
-                it = items.get(r.get("item_ref"))
+                idx = ref_index.get(r.get("item_ref"))
                 att_ref = r.get("attempt_ref")
                 st.db.execute(
                     "INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "
                     "VALUES(?,?,?,?,?,?,?)",
-                    (r.get("at_utc") or "", r.get("rel_alias") or "",
-                     it["side"] if it else None, it["id"] if it else None,
+                    (r.get("at_utc") or "", rel_uuid.get(r.get("rel_alias"), ""),
+                     idx[1] if idx else None, idx[2] if idx else None,
                      attempt_id_by_ref.get(att_ref) if att_ref else None,
                      r.get("event") or "", r.get("detail_digest")),
                 )
@@ -269,4 +316,5 @@ def import_bundle(path, target) -> dict:
         st.close()
         raise
     st.close()
-    return {"imported": str(target), "relationships": list(rel_map), "items": len(items)}
+    return {"imported": str(target), "relationships": rel_uuid,
+            "items": n_items, "gaps": n_gaps}
