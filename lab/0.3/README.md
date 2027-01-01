@@ -50,10 +50,20 @@
 
 做 T2、T5 或 N2–N4 时，按需查阅[设计便签与验收反例](../../docs/H1-lab3-report.md#按任务选读的设计便签)。重点留意旧机与副本同时在线、邀请能去却无法回信、摘要尚未完成就切换了角色这三种情况。新协议与组网形式留给参与者选择。
 
-## T4 硬上限（astrbot-yunxi 增补）
+## T4 硬上限与故障资源（astrbot-yunxi）
 
 - `store.record_usage(rel)` → (本关系, 全节点) 的记录数（item + attempt + evidence）。
-- `store.record_room(rel)` 硬上限（100%）；`admits(rel)` 起停新活在 90%，最后 10% 留给在途工作、撤回与收尾。
-- `insert_item` / `add_evidence` / `add_attempt` 三个写入口在事务内先查硬上限，满了抛 `QuotaExceeded`。
-- `direct.BoundedConnection`：节点级未认证连接并发上限 `HANDSHAKES = 4`；`OPEN_TIMEOUT` / `CLOSE_TIMEOUT` 提成模块常量。
-- 测试：`python -m unittest test_t4_limits -v`（8 项）。回执见 `docs/H1-T4-report.md`。
+- `store.record_room(rel, closing=False)` 是硬上限（100%）；`admits(rel)` 在 90% 起停新活，最后 10% 留给在途工作、撤回与收尾。
+- 写入口 `insert_item` / `add_evidence` / `add_attempt` 在事务内先查硬上限，满了抛 `QuotaExceeded`；`CLOSING_EVENTS`（revoked / revoke-local / frozen / hidden）可借 `CLOSING_SLOTS = 64` 完成收尾。
+- `policy.on_offer`：停新活之后，重复 pending / 冲突不再写证据，不啃保留带。
+- `direct.BoundedSSLContext` + `SlotConnection`：TLS 握手前就在 `wrap_bio` 计数（`HANDSHAKES = 4`）；超限返回只会在 `do_handshake` 抛错的 `_Poisoned`（不抛在 factory，免得 Windows 关掉监听）；连接关闭时显式归还槽位，不靠循环 GC。`OPEN_TIMEOUT` / `CLOSE_TIMEOUT` 为模块常量。
+- `CONDUIT_TRACE=1` + `CONDUIT_TRACE_FILE=<文件>` 保存两端阶段标记与超时证据（含 ready 前缀、`run.exit` / `process.exit`）。
+- 测试：`python -m unittest test_t4_limits -v`（12 项）。回执见 `docs/H1-T4-report.md`。
+
+## T5 受限只读接班（astrbot-yunxi 增补）
+
+- `handoff.py`：`export_bundle(store, out)` → manifest.json + records.jsonl + objects/<sha256>；`inspect_bundle(path)` 只读核对；`import_bundle(path, target)` 只读导入新库。
+- 导入结果：关系用 uuid5 派生的合法 UUID 落库、`phase='readonly'`；无 grant_record / reserved / endpoint / contacts；缺口存进 `handoff_gap` 表，二次导出仍带定位。
+- CLI：`inbox.py --root A handoff-export DEST` · `handoff-inspect BUNDLE` · `handoff-import BUNDLE DEST` · `gaps REL`。
+- 测试：`python -m unittest test_t5_handoff -v`（8 项）。回执见 `docs/H1-T5-report.md`。
+

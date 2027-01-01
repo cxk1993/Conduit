@@ -33,6 +33,7 @@ def main():
         "disable",
         "freeze",
         "list",
+        "gaps",
         "inspect",
         "text",
         "file",
@@ -60,11 +61,32 @@ def main():
             c.add_argument("purpose")
         if name == "export":
             c.add_argument("dest", type=Path)
+    for name in ("handoff-export", "handoff-inspect", "handoff-import"):
+        h = subs.add_parser(name)
+        if name == "handoff-export":
+            h.add_argument("dest", type=Path)
+        else:
+            h.add_argument("bundle", type=Path)
+        if name == "handoff-import":
+            h.add_argument("dest", type=Path)
     a = p.parse_args()
     root, op = a.root, a.action
+    if op == "handoff-inspect":
+        import handoff
+
+        info = handoff.inspect_bundle(a.bundle)
+        return {"version": info["manifest"]["version"], "counts": info["manifest"]["counts"]}
+    if op == "handoff-import":
+        import handoff
+
+        return handoff.import_bundle(a.bundle, a.dest)
     if op == "init":
         root.mkdir(mode=0o700)
     with Store(root / "state.sqlite", create=op == "init") as st:
+        if op == "handoff-export":
+            import handoff
+
+            return handoff.export_bundle(st, a.dest)
         if op == "init":
             return {"state": "initialized"}
         if op == "card":
@@ -73,6 +95,15 @@ def main():
             return {"rel": contact.pair(st, a.own, a.card, a.cert, a.card_hash, a.fingerprint)}
         rel = a.rel
         require(st.relationship(rel), "unknown relation")
+        if op == "gaps":
+            try:
+                rows = st.db.execute(
+                    "SELECT side,id,kind,state,reply_ref,why,rev,stopped "
+                    "FROM handoff_gap WHERE rel=? ORDER BY rowid", (rel,)
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+            return {"gaps": [dict(r) for r in rows]}
         if op == "list":
             rows = st.db.execute(
                 "SELECT side,raw,state,stopped FROM item WHERE rel=? ORDER BY rowid", (rel,)
