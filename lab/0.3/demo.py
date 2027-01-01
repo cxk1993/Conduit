@@ -24,8 +24,8 @@ def _trace(text):
             f.write(text)
             if not text.endswith("\n"):
                 f.write("\n")
-    except OSError:
-        pass
+    except OSError as e:
+        print("TRACE_FILE not writable: %s" % e, file=sys.stderr)   # 诊断失败要出声，但不改通信结果
 
 
 def run(*args):
@@ -127,7 +127,20 @@ def meet(server, srel, p, client, crel, left=None, right=None, retry=False, cras
                     % (server.name, p, "".join(prefix), rest,
                        exc.stdout or "", exc.stderr or ""))
                 raise
-            out, err = srv.communicate(timeout=8)
+            try:
+                out, err = srv.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                if srv.poll() is None:
+                    srv.kill()
+                rest = ""
+                try:
+                    rest = srv.communicate(timeout=5)[1]
+                except Exception:
+                    pass
+                _trace("== meet %s port=%s SERVER-TIMEOUT ==\n[server prefix]\n%s\n"
+                       "[server rest]\n%s\n[client stderr]\n%s\n"
+                       % (server.name, p, "".join(prefix), rest, cli.stderr or ""))
+                raise
             _trace("== meet %s port=%s rc=%s,%s ==\n[server prefix]\n%s\n[server stderr]\n%s\n"
                    "[client stderr]\n%s\n"
                    % (server.name, p, srv.returncode, cli.returncode,
