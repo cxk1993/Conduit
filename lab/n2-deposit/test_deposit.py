@@ -137,7 +137,8 @@ class LifecycleContract(Base):
         t_exp = d.deposit(self.keeper, b"late", self.r_pub, T, "p", now=T - 1)
         with self.assertRaises(d.Expired):
             d.take(self.keeper, t_exp, self.r_priv, now=T)
-        self.assertEqual(d.list_deposits(self.keeper, now=T)[0]["state"], "expired")
+        by_ticket = {m["ticket"]: m for m in d.list_deposits(self.keeper, now=T)}
+        self.assertEqual(by_ticket[t_exp]["state"], "expired")
 
     def test_sweep_boundary_at_T(self):
         T = NOW + 60
