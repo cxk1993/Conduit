@@ -1,0 +1,135 @@
+"""T5 · 受限只读接班（handoff）：导出 → 只读核对 → 导入隔离目录。
+
+夹具：两段不同关系、一个同号冲突、一件已保存文件、一笔 unknown。
+"""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import handoff
+from policy import Receiver, utc_plus
+from session import stage
+from store import Store
+from test_store import BODY, ID, Base, offer
+
+
+class HandoffTests(Base):
+    def build(self):
+        # rel-1：一份已保存的文件（in），外加同号冲突的 evidence
+        self.r.on_offer(offer())
+        self.r.approve("校样", utc_plus())
+        self.r.on_offer(offer())
+        self.assertEqual(self.r.on_bytes(BODY), "commit")
+        self.r.on_changed(offer("r2"))
+
+        # rel-1：一件发件（out）+ 一笔 outcome=unknown 的 attempt
+        k = stage(self.store, "rel-1", "offer", BODY)
+        self.store.add_attempt("att-1", "rel-1", "out", k, "sid", "tls-ws-direct",
+                               "loopback", "unknown")
+
+        # rel-2：另一段关系，一份 pending offer（没有正文 → 交接包留缺口）
+        self.store.add_relationship("rel-2", "c" * 64)
+        r2 = Receiver(self.store, "rel-2", ID)
+        self.assertEqual(r2.on_offer(offer()), "defer")
+
+    def export_dir(self):
+        self.build()
+        out = Path(self.tmp.name) / "bundle"
+        man = handoff.export_bundle(self.store, out)
+        return out, man
+
+    def test_round_trip_keeps_facts_and_drops_grants(self):
+        out, man = self.export_dir()
+        self.assertEqual(man["format"], "conduit-handoff")
+        self.assertEqual(man["version"], 1)
+        info = handoff.inspect_bundle(out)
+        kinds = [r["kind"] for r in info["records"]]
+        self.assertIn("relation", kinds)
+        self.assertIn("object", kinds)
+        self.assertIn("attempt", kinds)
+        self.assertIn("evidence", kinds)
+
+        target = Path(self.tmp.name) / "imported.sqlite"
+        res = handoff.import_bundle(out, target)
+        self.assertEqual(sorted(res["relationships"]), ["R1", "R2"])
+        st2 = Store(target)
+        try:
+            for rel in ("R1", "R2"):
+                self.assertEqual(st2.relationship(rel)["phase"], "readonly")
+            # 已存文件在，字节一致
+            row = st2.db.execute(
+                "SELECT * FROM item WHERE rel='R1' AND side='in' AND id=?", (ID,)
+            ).fetchone()
+            self.assertEqual(row["state"], "stored")
+            self.assertEqual(bytes(row["bytes"]), BODY)
+            # unknown 的 attempt 保留
+            att = st2.db.execute("SELECT * FROM attempt WHERE attempt_id='att-1'").fetchone()
+            self.assertEqual(att["outcome"], "unknown")
+            # 旧许可、旧放行不迁
+            self.assertEqual(st2.db.execute("SELECT COUNT(*) FROM grant_record").fetchone()[0], 0)
+            self.assertEqual(st2.db.execute("SELECT COUNT(*) FROM reserved").fetchone()[0], 0)
+            # 只读：不能 stage
+            with self.assertRaises(ValueError):
+                stage(st2, "R1", "message", "blocked in readonly")
+        finally:
+            st2.close()
+
+    def test_missing_object_stops_import(self):
+        out, man = self.export_dir()
+        obj = next((out / "objects").iterdir())
+        obj.unlink()
+        with self.assertRaises(ValueError):
+            handoff.inspect_bundle(out)
+        with self.assertRaises(ValueError):
+            handoff.import_bundle(out, Path(self.tmp.name) / "should-not-exist.sqlite")
+
+    def test_tampered_object_digest_rejected(self):
+        out, man = self.export_dir()
+        obj = next((out / "objects").iterdir())
+        data = bytearray(obj.read_bytes())
+        data[0] ^= 0xFF
+        obj.write_bytes(bytes(data))
+        with self.assertRaises(ValueError):
+            handoff.inspect_bundle(out)
+
+    def test_duplicate_reference_rejected(self):
+        out, man = self.export_dir()
+        lines = (out / "records.jsonl").read_text(encoding="utf-8").splitlines()
+        lines.append(lines[0])
+        raw = ("\n".join(lines) + "\n").encode("utf-8")
+        (out / "records.jsonl").write_bytes(raw)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        m["records_sha256"] = handoff._sha(raw)
+        # counts 不必改：重复检查先于 counts
+        (out / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            handoff.inspect_bundle(out)
+
+    def test_unknown_version_rejected(self):
+        out, man = self.export_dir()
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        m["version"] = 2
+        (out / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            handoff.inspect_bundle(out)
+
+    def test_path_escape_in_object_name_rejected(self):
+        out, man = self.export_dir()
+        lines = [json.loads(x) for x in (out / "records.jsonl").read_text(encoding="utf-8").splitlines()]
+        for r in lines:
+            if r["kind"] == "object":
+                r["sha256"] = "../../evil"
+        raw = ("\n".join(json.dumps(r, ensure_ascii=False, sort_keys=True) for r in lines) + "\n").encode()
+        (out / "records.jsonl").write_bytes(raw)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        m["records_sha256"] = handoff._sha(raw)
+        (out / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            handoff.inspect_bundle(out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -60,11 +60,32 @@ def main():
             c.add_argument("purpose")
         if name == "export":
             c.add_argument("dest", type=Path)
+    for name in ("handoff-export", "handoff-inspect", "handoff-import"):
+        h = subs.add_parser(name)
+        if name == "handoff-export":
+            h.add_argument("dest", type=Path)
+        else:
+            h.add_argument("bundle", type=Path)
+        if name == "handoff-import":
+            h.add_argument("dest", type=Path)
     a = p.parse_args()
     root, op = a.root, a.action
+    if op == "handoff-inspect":
+        import handoff
+
+        info = handoff.inspect_bundle(a.bundle)
+        return {"version": info["manifest"]["version"], "counts": info["manifest"]["counts"]}
+    if op == "handoff-import":
+        import handoff
+
+        return handoff.import_bundle(a.bundle, a.dest)
     if op == "init":
         root.mkdir(mode=0o700)
     with Store(root / "state.sqlite", create=op == "init") as st:
+        if op == "handoff-export":
+            import handoff
+
+            return handoff.export_bundle(st, a.dest)
         if op == "init":
             return {"state": "initialized"}
         if op == "card":
