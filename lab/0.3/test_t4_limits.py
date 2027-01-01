@@ -162,6 +162,41 @@ class HandshakeTests(Base):
 
         asyncio.run(main())
 
+    def test_successful_connections_return_their_slots(self):
+        """复核新发现：成功握手的连接关闭后要立刻归还槽位，不靠 GC。"""
+        import ssl as _ssl
+
+        import contact
+
+        own = contact.issue(self.store, "S", "校样", [])["own"]
+        folder = self.dir / own
+
+        class Limited(direct.BoundedSSLContext):
+            limit = 2
+            live = 0
+
+        ctx = Limited(_ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = _ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(folder / "public.pem", folder / "key.pem")
+        cctx = _ssl.create_default_context()
+        cctx.check_hostname = False
+        cctx.verify_mode = _ssl.CERT_NONE
+
+        async def main():
+            async def handler(ws):
+                await ws.send("ok")
+                await ws.close()
+
+            async with ws_serve(handler, "127.0.0.1", 0, ssl=ctx,
+                                create_connection=direct.SlotConnection) as server:
+                port = server.sockets[0].getsockname()[1]
+                for _ in range(6):          # limit=2，连 6 次都要成
+                    async with connect("wss://127.0.0.1:%d" % port, ssl=cctx) as ws:
+                        self.assertEqual(await ws.recv(), "ok")
+                self.assertEqual(Limited.live, 0)
+
+        asyncio.run(main())
+
     def test_silent_connection_times_out(self):
         async def main():
             async def handler(ws):

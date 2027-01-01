@@ -7,7 +7,7 @@ import weakref
 from contextlib import ExitStack, contextmanager
 
 from websockets.asyncio.client import connect
-from websockets.asyncio.server import serve
+from websockets.asyncio.server import ServerConnection, serve
 
 import contact
 from session import exchange
@@ -40,6 +40,7 @@ class BoundedSSLContext(ssl.SSLContext):
 
     limit = HANDSHAKES
     live = 0
+    _cells = {}
 
     def wrap_bio(self, *args, **kwargs):
         obj = super().wrap_bio(*args, **kwargs)
@@ -47,13 +48,53 @@ class BoundedSSLContext(ssl.SSLContext):
         if cls.live >= cls.limit:
             return _Poisoned(obj)
         cls.live += 1
-        weakref.finalize(obj, cls._release)
+        entry = {"done": False, "cls": cls}   # 记下是哪个子类在计数
+        cls._cells[id(obj)] = entry
+
+        def _finalizer(key=id(obj), entry=entry):
+            if not entry["done"]:
+                entry["done"] = True
+                entry["cls"]._cells.pop(key, None)
+                entry["cls"]._release()
+
+        weakref.finalize(obj, _finalizer)
         return obj
+
+    @classmethod
+    def release_obj(cls, obj):
+        """已认证连接关闭时显式归还这一格（不依赖 GC）。
+
+        成功握手的 SSLObject 会落进 SSLProtocol 的引用环，weakref.finalize
+        要等循环 GC 才跑；所以 connection_lost 里主动还。
+        """
+        if obj is None:
+            return
+        entry = cls._cells.pop(id(obj), None)
+        if entry and not entry["done"]:
+            entry["done"] = True
+            entry["cls"]._release()
 
     @classmethod
     def _release(cls):
         if cls.live > 0:
             cls.live -= 1
+
+
+class SlotConnection(ServerConnection):
+    """成功握手的连接关闭时，把 wrap_bio 记下的槽位还回去（不靠 GC）。"""
+
+    def connection_made(self, transport):
+        super().connection_made(transport)
+        try:
+            self._tls_obj = transport.get_extra_info("ssl_object")
+        except Exception:
+            self._tls_obj = None
+
+    def connection_lost(self, exc):
+        try:
+            BoundedSSLContext.release_obj(getattr(self, "_tls_obj", None))
+        finally:
+            super().connection_lost(exc)
 
 
 @contextmanager
@@ -179,7 +220,9 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
                         if not done.done():
                             done.set_exception(e)
 
-                async with serve(handler, host, port, origins=[None], **opts):
+                async with serve(
+                    handler, host, port, origins=[None], create_connection=SlotConnection, **opts
+                ):
                     mark("run.serve.ready")
                     if ready:
                         ready()
