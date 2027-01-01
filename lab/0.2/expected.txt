@@ -1,0 +1,12 @@
+01 text only; peer storage receipt
+02 simultaneous offers; both directions stored; one linked, one standalone
+03 refusal before payload; 0 body attempts
+04 receiver permission revoked during transfer; 1 body attempt, 0 saved
+05 receiver process exited after commit; sender state unknown
+06 restart, swap listener and retry; total body attempts still 1
+07 same id, new revision; conflict retained, first object intact
+08 digest mismatch; storage rolled back
+09 duplicate field, unknown operation, bool size, oversize rejected
+10 CLI file stage, allow, transfer, manual export; bytes match
+11 simultaneous 1 MiB and empty payloads stored
+12 changed pin on reopen; no automatic inheritance
