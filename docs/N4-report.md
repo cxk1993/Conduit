@@ -71,3 +71,19 @@ cd lab/n4-dual-board && python -B -X utf8 test_dual_board.py && python -B -X utf
 - **最新复跑结果（本机 Windows worktree）**：
   - `test_dual_board.py`：**19/19 OK (1.270s)**（新增 `test_15`–`test_19`，`test_11_stdlib_only_imports` 继续通过）
   - `demo_eval.py`：**N4 DEMO OK**
+
+### PR #8 纯文本异议全矩阵实测（`2ffee9a` 内存库，399 次运行，`0.84s`）
+
+7 组场景 × 19 种抵达位置 × 3 种策略（`budget=10`, `explore_slots=2`，`is_correction=False`, `verifiable_ref=""`）：
+
+| 场景（`origin_group` / `sender` / `noise`） | 原 `rank_feed(hybrid)` 首屏 / 误折叠 / 漏看 | 新 `fill` 首屏 / 最迟页 / 误折叠 / 丢失 | 新 `fixed` 首屏 / 最迟页 / 误折叠 / 丢失 |
+|---|---:|---:|---:|
+| `none same 0` | `0/19` / `0` / `19` | `19/19` / P1 / `0` / `0` | `19/19` / P1 / `0` / `0` |
+| `none varied 0` | `0/19` / `0` / `19` | `0/19` / P2 / `0` / `0` | `19/19` / P1 / `0` / `0` |
+| `none many 0` | `10/19` / `0` / `9` | `10/19` / P2 / `0` / `0` | `10/19` / P2 / `0` / `0` |
+| `table same 0` | `1/19` / `18` / `0` | `19/19` / P1 / `0` / `0` | `19/19` / P1 / `0` / `0` |
+| `table many 0` | `1/19` / `18` / `0` | `10/19` / P2 / `0` / `0` | `10/19` / P2 / `0` / `0` |
+| `none many 12` | `0/19` / `0` / `19` | `0/19` / P4 / `0` / `0` | `0/19` / P4 / `0` / `0` |
+| `table many 12` | `0/19` / `18` / `1` | `0/19` / P4 / `0` / `0` | `0/19` / P4 / `0` / `0` |
+
+结论：新增 `rank_feed_cards()` 的 `fill` 与 `fixed` 在全部 133 种抵达位置上均实现 **0 误折叠、0 永久丢失**；`none varied 0` 中 `fixed` 凭借保留探索槽在首屏 19/19 命中，`fill` 则在第 2 页全量覆盖（页码穷尽不漏）。
