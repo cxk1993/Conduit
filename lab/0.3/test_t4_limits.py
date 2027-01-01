@@ -117,34 +117,48 @@ class RecordCeilingTests(Base):
             self.assertEqual(self.store.relationship("rel-1")["phase"], "frozen")
 
 
-class _Bounded(direct.BoundedConnection):
-    limit = 2
-    live = 0
-
-
-class HandshakeTests(unittest.TestCase):
+class HandshakeTests(Base):
     def test_unauthenticated_concurrent_handshakes_are_capped(self):
+        """F2：TLS 还没完成的连接也计入未认证并发上限；超限的握手失败、连接关闭。"""
+        import ssl
+
+        import contact
+
+        own = contact.issue(self.store, "S", "校样", [])["own"]
+        folder = self.dir / own
+
+        class Limited(direct.BoundedSSLContext):
+            limit = 2
+            live = 0
+
+        ctx = Limited(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(folder / "public.pem", folder / "key.pem")
+
         async def main():
             async def handler(ws):
-                await ws.send("ok")
-                await asyncio.sleep(0.6)
+                await ws.close()
 
-            async with ws_serve(
-                handler, "127.0.0.1", 0, create_connection=_Bounded
-            ) as server:
+            async with ws_serve(handler, "127.0.0.1", 0, ssl=ctx) as server:
                 port = server.sockets[0].getsockname()[1]
-
-                async def one():
+                conns = []
+                for _ in range(4):
+                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                    conns.append((reader, writer))
+                    await asyncio.sleep(0.05)
+                self.assertEqual(Limited.live, 2)      # TLS 握手未完成也计数
+                closed = 0
+                for reader, writer in conns[2:]:       # 后两条被毒化 → 连接被关
                     try:
-                        async with connect("ws://127.0.0.1:%d" % port) as ws:
-                            return await ws.recv()
-                    except Exception:
-                        return None
-
-                results = await asyncio.gather(*(one() for _ in range(4)))
-                self.assertEqual(results.count("ok"), 2)
-                await asyncio.sleep(0.3)
-                self.assertEqual(_Bounded.live, 0)
+                        data = await asyncio.wait_for(reader.read(1), timeout=1)
+                        closed += 1 if data == b"" else 0
+                    except asyncio.TimeoutError:
+                        pass
+                self.assertEqual(closed, 2)
+                for _, writer in conns:
+                    writer.close()
+                await asyncio.sleep(0.6)
+                self.assertEqual(Limited.live, 0)
 
         asyncio.run(main())
 

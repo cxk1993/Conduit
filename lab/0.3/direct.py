@@ -3,10 +3,11 @@
 import asyncio
 import os
 import ssl
+import weakref
 from contextlib import ExitStack, contextmanager
 
 from websockets.asyncio.client import connect
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import serve
 
 import contact
 from session import exchange
@@ -15,31 +16,44 @@ from wire import MAX, PROTO, decode, digest, identifier, mark, require
 OPEN_TIMEOUT, CLOSE_TIMEOUT = 5, 2
 HANDSHAKES = 4  # 未认证连接并发上限（节点级，同一进程共用）
 
-class BoundedConnection(ServerConnection):
-    """握手阶段的并发上限：超出的连接在进入握手前就关掉。
+class _Poisoned:
+    """超过上限时交给 asyncio 的假 SSL 对象：do_handshake 立即失败。"""
 
-    live 在 connection_made / connection_lost 里增减；未计数的连接直接丢，
-    不调用父类的 connection_lost（那时 attributes 还没建好）。
+    def __init__(self, real):
+        self._real = real
+
+    def do_handshake(self):
+        raise ssl.SSLError("handshake limit")
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+class BoundedSSLContext(ssl.SSLContext):
+    """TLS 层的未认证并发门：wrap_bio 时计数——TLS 握手还没开始就已生效。
+
+    asyncio 在握手之前就调用 wrap_bio。超过上限的连接拿到一个只会在
+    do_handshake 抛 SSLError 的代理对象 → 握手失败、连接关掉；不去
+    protocol_factory 抛异常（Windows Proactor 会因此把监听 socket 关掉）。
+    计数用 weakref.finalize 归还：握手失败的对象被回收时也归还。
     """
 
     limit = HANDSHAKES
     live = 0
 
-    def connection_made(self, transport):
+    def wrap_bio(self, *args, **kwargs):
+        obj = super().wrap_bio(*args, **kwargs)
         cls = type(self)
         if cls.live >= cls.limit:
-            transport.close()
-            return
+            return _Poisoned(obj)
         cls.live += 1
-        self._counted = True
-        super().connection_made(transport)
+        weakref.finalize(obj, cls._release)
+        return obj
 
-    def connection_lost(self, exc):
-        if not getattr(self, "_counted", False):
-            return
-        self._counted = False
-        type(self).live -= 1
-        super().connection_lost(exc)
+    @classmethod
+    def _release(cls):
+        if cls.live > 0:
+            cls.live -= 1
 
 
 @contextmanager
@@ -107,7 +121,10 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
                 any(e["host"] == host and e["port"] == port for e in local["entries"]),
                 "not a declared listening endpoint",
             )
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if listen else ssl.PROTOCOL_TLS_CLIENT)
+        if listen:
+            ctx = BoundedSSLContext(ssl.PROTOCOL_TLS_SERVER)   # TLS 前并发门只装在服务端
+        else:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
@@ -162,9 +179,7 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
                         if not done.done():
                             done.set_exception(e)
 
-                async with serve(
-                    handler, host, port, origins=[None], create_connection=BoundedConnection, **opts
-                ):
+                async with serve(handler, host, port, origins=[None], **opts):
                     mark("run.serve.ready")
                     if ready:
                         ready()
