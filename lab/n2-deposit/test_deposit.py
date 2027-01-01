@@ -43,13 +43,42 @@ class RoundTrip(Base):
         self.assertNotIn(b"invite for R", str(meta).encode())
         got = d.take(self.keeper, t, self.r_priv, now=NOW + 10)
         self.assertEqual(got, b"invite for R")
-        self.assertEqual(d.list_deposits(self.keeper, now=NOW + 10)[0]["state"], "taken")
+        # 取到 = claimed（租约中），confirm 后才 taken
+        self.assertEqual(d.list_deposits(self.keeper, now=NOW + 10)[0]["state"], "claimed")
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 11), "confirmed")
+        self.assertEqual(d.list_deposits(self.keeper, now=NOW + 11)[0]["state"], "taken")
 
-    def test_second_take_is_taken(self):
+    def test_second_take_is_taken_after_confirm(self):
         t = self.put()
         d.take(self.keeper, t, self.r_priv, now=NOW)
+        d.confirm(self.keeper, t, now=NOW + 1)
         with self.assertRaises(d.Taken):
-            d.take(self.keeper, t, self.r_priv, now=NOW + 1)
+            d.take(self.keeper, t, self.r_priv, now=NOW + 2)
+
+    def test_take_is_recoverable_until_confirm(self):
+        # N2 下一轮：取件后、落盘前退出 —— 租约内重取同一内容
+        t = self.put(b"after crash")
+        first = d.take(self.keeper, t, self.r_priv, now=NOW)
+        again = d.take(self.keeper, t, self.r_priv, now=NOW + 5)
+        self.assertEqual(first, again)
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 6), "confirmed")
+
+    def test_confirm_is_idempotent(self):
+        t = self.put()
+        d.take(self.keeper, t, self.r_priv, now=NOW)
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 1), "confirmed")
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 2), "already")
+
+    def test_confirm_before_take_is_refused(self):
+        t = self.put()
+        with self.assertRaises(d.NotTaken):
+            d.confirm(self.keeper, t, now=NOW)
+
+    def test_lease_expiry_still_recoverable(self):
+        t = self.put(b"lease")
+        d.take(self.keeper, t, self.r_priv, now=NOW)
+        # 租约过期后再来：仍可重领（没有被别人拿走）
+        self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW + d.LEASE + 1), b"lease")
 
     def test_two_deposits_are_independent(self):
         a = self.put(b"a")
@@ -162,6 +191,43 @@ class LifecycleContract(Base):
         with self.assertRaises(d.AlreadyExists):
             d.deposit(self.keeper, b"two", self.r_pub, NOW + 3600, "p", now=NOW, ticket="a" * 32)
         self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW), b"one")
+
+
+class LeaseContract20270102(Base):
+    """2027-01-02 Dot 静态观察：期限与 confirm 的一致性、init_keeper 不偷改 v1。"""
+
+    def test_confirm_after_expires_at_still_closes_claimed(self):
+        t = self.put(b"late confirm", expires=NOW + 60)
+        d.take(self.keeper, t, self.r_priv, now=NOW + 1)      # claimed
+        # 过了 expires_at：sweep 不碰 claimed；confirm 仍可结清
+        self.assertEqual(d.sweep_expired(self.keeper, now=NOW + 61), 0)
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 61), "confirmed")
+
+    def test_claimed_survives_sweep_and_can_be_retaken_after_expiry(self):
+        t = self.put(b"still mine", expires=NOW + 60)
+        d.take(self.keeper, t, self.r_priv, now=NOW + 1)
+        self.assertEqual(d.take(self.keeper, t, self.r_priv, now=NOW + 61), b"still mine")
+        self.assertEqual(d.confirm(self.keeper, t, now=NOW + 62), "confirmed")
+
+    def test_init_keeper_refuses_old_schema(self):
+        import sqlite3 as sq
+        old = Path(self.tmp.name) / "oldkeeper"
+        old.mkdir()
+        db = sq.connect(old / "state.sqlite")
+        db.execute("CREATE TABLE deposit(ticket TEXT PRIMARY KEY)")
+        db.execute("PRAGMA user_version=1")
+        db.commit(); db.close()
+        with self.assertRaises(d.DepositError):
+            d.init_keeper(old)
+        db = sq.connect(old / "state.sqlite")
+        try:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)  # 没被偷改
+        finally:
+            db.close()
+
+    def test_init_keeper_is_idempotent_for_v2(self):
+        again = d.init_keeper(self.keeper)
+        self.assertEqual(again, Path(self.keeper))
 
 
 if __name__ == "__main__":
