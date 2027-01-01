@@ -13,7 +13,8 @@ import hashlib
 import json
 import uuid
 
-from store import Store, utc
+from store import Store, utc, atomic, future
+from wire import control
 
 
 def sha256_hex(b: bytes) -> str:
@@ -65,15 +66,16 @@ class Receiver:
     def _open_window(self, raw: bytes):
         size = json.loads(raw.decode("utf-8"))["size"]
         self.store.reserve(self.session_id, self.rel, self.item_id, size,
-                           utc_plus(hours=24))
+                           utc_plus(hours=0.01))
         self._window = True
 
     # ---------- 事件 ----------
 
+    @atomic
     def on_offer(self, raw: bytes) -> str:
         """收到（或再次收到）一份 offer 的原始控制字节。"""
-        m = json.loads(raw.decode("utf-8"))
-        if m.get("type") != "offer":
+        m = control(raw)
+        if m.get("type") != "offer" or m["id"] != self.item_id:
             raise ValueError("not an offer")
 
         if self._window:
@@ -92,25 +94,40 @@ class Receiver:
 
         st = self.state
         if st == "stored":
+            if (len(r["bytes"]) != m["size"] or sha256_hex(r["bytes"]) != m["sha256"]):
+                return "conflict"
             return "receipt" if self.relationship["disclose_stored"] else "decline"
         if st in ("refused", "revoked") or not self.room:
             return "decline"
         if st == "approved":
+            if (not self.store.live_grant(self.rel, self.item_id)
+                    or self.store.reserved(self.rel,self.item_id)
+                    or not self.store.capacity(self.rel,m["size"])):
+                return "decline"
             self._open_window(raw)
             self._log("accept")
             return "accept"
 
         # empty 或 pending：只保存待决定的提议
         if r is None:
+            counts = self.store.db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(rel=?),0) FROM item WHERE side='in' "
+                "AND state IN ('pending','approved')",(self.rel,)).fetchone()
+            if not self.store.admits(self.rel) or counts[0] >= 128 or counts[1] >= 32:
+                return "decline"
             self.store.insert_item(self.rel, "in", self.item_id, "offer", raw, state="pending")
             self._log("pending")
         else:
             self._log("pending")
         return "defer"
 
+    @atomic
     def approve(self, purpose: str, until_utc: str) -> str:
         """本地明确同意：pending → approved，写许可。"""
-        if self.state != "pending" or self.relationship["phase"] != "active":
+        purpose_row = self.store.db.execute("SELECT purpose FROM contacts WHERE rel=? LIMIT 1",
+                                            (self.rel,)).fetchone()
+        if ((purpose_row and purpose_row["purpose"] != purpose) or self.state != "pending" or self.relationship["phase"] != "active"
+                or not future(until_utc) or not purpose.strip()):
             self._log("stop")
             return "stop"
         r = self.row
@@ -121,6 +138,7 @@ class Receiver:
         self._log("approved")
         return "local"
 
+    @atomic
     def deny(self) -> str:
         if self.state != "pending":
             raise ValueError("deny assumes pending")
@@ -128,6 +146,7 @@ class Receiver:
         self._log("refused")
         return "local"
 
+    @atomic
     def revoke(self) -> str:
         """撤回：还没存下的许可作废；已保存的事实不动。在途窗口留给下一帧判。"""
         st = self.state
@@ -135,6 +154,7 @@ class Receiver:
             self.store.set_state(self.rel, "in", self.item_id, "revoked")
             if self.store.grant(self.rel, self.item_id) is not None:
                 self.store.set_grant_state(self.rel, self.item_id, "revoked")
+            self.store.db.execute("DELETE FROM reserved WHERE rel=? AND id=?",(self.rel,self.item_id))
             self._log("revoked")
         else:
             self._log("revoke-local")
@@ -146,6 +166,7 @@ class Receiver:
         self._log("offline")
         return "offline"
 
+    @atomic
     def on_bytes(self, data: bytes) -> str:
         """收到紧随许可的正文。长度与摘要都要核对。"""
         if not self._window:
@@ -166,8 +187,11 @@ class Receiver:
             self._log("close")
             return "close"
 
-        self.store.store_bytes(self.rel, self.item_id, data,
-                               epoch=self.relationship["epoch"])
+        if not self.store.store_bytes(self.rel, self.item_id, data,
+                                      epoch=self.relationship["epoch"], session_id=self.session_id):
+            self._close_window()
+            self._log("decline")
+            return "decline"
         self._window = False
         return "commit"
 
@@ -177,6 +201,7 @@ class Receiver:
         self._log("close")
         return "close"
 
+    @atomic
     def on_changed(self, raw: bytes) -> str:
         """同号异文：原件不动，只记分歧。"""
         if self.state == "empty":
@@ -185,6 +210,7 @@ class Receiver:
         self._close_window()
         return "conflict"
 
+    @atomic
     def ack(self) -> str:
         if self.state != "stored":
             raise ValueError("ack assumes committed")
@@ -198,10 +224,11 @@ class Receiver:
         self._log("hidden")
         return "local"
 
+    @atomic
     def pin_changed(self) -> str:
         """旧绑定冻结：保留已发生的事实，停止继续使用旧放行。"""
         self._close_window()
-        self.store.set_phase(self.rel, "frozen")
+        self.store.freeze(self.rel)
         self._log("stop")
         return "stop"
 
