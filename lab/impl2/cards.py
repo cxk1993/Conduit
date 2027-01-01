@@ -154,6 +154,8 @@ def issue(store, name: str, purpose: str, entries, *, ttl_hours: int = 24, note:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=7))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName("inbox.invalid")]), critical=False)
+        # 自签证书既要当叶子也要当对方的信任锚（否则 TLS 层不会索要客户端证书）
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
     der = cert.public_bytes(serialization.Encoding.DER)
@@ -220,6 +222,10 @@ def bind(store, own: str, card_path, cert_path, card_hash: str, fingerprint: str
             "VALUES(?,?,?,?,?,?)",
             (card["card_id"], rel, card["purpose"], card_hash, card["expires"], "consumed"),
         )
+        # 指纹核对过就把对端公开证书留在本地：TLS 阶段要拿它当信任锚，并做有效期检查
+        peer_dir = Path(store.path).parent / rel
+        peer_dir.mkdir(parents=True, exist_ok=True)
+        (peer_dir / "peer.pem").write_bytes(cert_path.read_bytes())
         for e in card["entries"]:
             store.db.execute(
                 "INSERT OR IGNORE INTO endpoint(rel,addr,port,local_scope,enabled) VALUES(?,?,?,?,0)",

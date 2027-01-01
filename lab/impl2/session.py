@@ -1,0 +1,230 @@
+# impl2 · 一次会话（本步只做「文字」这一条路：message → receipt → 双向 end）
+#
+# 依据 SPEC §三：TCP + TLS1.3 双向核验 + WebSocket，子协议 conduit-inbox-lab3；
+# 单轮总时限 25 秒、握手 5 秒、关闭 2 秒；每端每轮最多 8 条应用消息；
+# 每端最多主动发起一件；没新件的一方先发 end；两端 end 都到齐才正常收尾。
+#
+# 注意：这里不用系统信任链。SPEC 要的是「已登记指纹」，所以我做的是**证书指纹 pinning**：
+# 握手后取对端 DER，摘要必须等于绑定时核对过的 pin，且证书未过期。这条选择记进 OPEN_QUESTIONS。
+
+from __future__ import annotations
+
+import asyncio
+import datetime
+import hashlib
+import ssl
+from pathlib import Path
+
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
+
+import frames
+
+PROTOCOL = "conduit-inbox-lab3"
+TOTAL_TIMEOUT, HANDSHAKE_TIMEOUT, CLOSE_TIMEOUT = 25, 5, 2
+MAX_PER_ROUND = 8
+
+
+class SessionError(ValueError):
+    """会话不合规格（指纹不符 / 超限 / 顺序错 / 未知操作）。"""
+
+
+def digest(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _ctx(node, own: str, rel: str, *, listen: bool) -> ssl.SSLContext:
+    """TLS 上下文：本端证书自己发，对端证书当信任锚；真正的绑定靠握手后的指纹核对。
+
+    如果 verify_mode 留 CERT_NONE，服务端就不会向客户端索要证书，
+    「双向核验」会变成一句空话——所以必须把对端公开证书装进信任库，
+    再在握手后用 pin 卡死（链验证通过 ≠ 是我认识的那张证）。
+    """
+    folder = Path(node.path).parent / own
+    peer = Path(node.path).parent / rel / "peer.pem"
+    if not peer.is_file():
+        raise SessionError("peer certificate not stored at bind time")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if listen else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.check_hostname = False                     # 卡上只有 inbox.invalid，地址由入口清单另行约束
+    ctx.load_cert_chain(folder / "public.pem", folder / "key.pem")
+    ctx.load_verify_locations(cafile=str(peer))
+    ctx.verify_mode = ssl.CERT_REQUIRED            # listen 时这才真的索要客户端证书
+    if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    if listen:
+        ctx.num_tickets = 0                        # 不允许会话票据复用
+    return ctx
+
+
+def _check_peer(node, rel: str, ws) -> None:
+    tls = ws.transport.get_extra_info("ssl_object")
+    if tls is None or ws.subprotocol != PROTOCOL:
+        raise SessionError("protocol mismatch")
+    der = tls.getpeercert(True)
+    row = node.db.execute("SELECT pin, phase FROM relationship WHERE rel=?", (rel,)).fetchone()
+    if row is None:
+        raise SessionError("unknown relation")
+    if row["phase"] != "active":
+        raise SessionError("relation not active")
+    if digest(der) != row["pin"]:
+        raise SessionError("pin mismatch")
+    from cryptography import x509
+
+    cert = x509.load_der_x509_certificate(der)
+    if cert.not_valid_after_utc <= datetime.datetime.now(datetime.timezone.utc):
+        raise SessionError("peer certificate expired")
+
+
+def _record(node, rel, side, mid, raw, state):
+    with node.txn():
+        old = node.db.execute(
+            "SELECT raw, state FROM item WHERE rel=? AND side=? AND id=?", (rel, side, mid)
+        ).fetchone()
+        if old is not None:
+            if bytes(old["raw"]) != raw:
+                node.db.execute(
+                    "INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (_z(), rel, side, mid, None, "conflict", digest(raw)),
+                )
+                raise SessionError("same id, different bytes")
+            return old["state"]
+        node.db.execute(
+            "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) VALUES(?,?,?,?,?,?,?,0)",
+            (rel, side, mid, "message", raw, None, state),
+        )
+        node.db.execute(
+            "INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) VALUES(?,?,?,?,?,?,NULL)",
+            (_z(), rel, side, mid, None, "stored" if state == "stored" else "sent"),
+        )
+        return state
+
+
+async def _read_until_end(ws, seen: int, limit: int = MAX_PER_ROUND) -> None:
+    """收掉对向的 end；对端直接关掉也算收尾完成（不把它当 decline）。"""
+    from websockets.exceptions import ConnectionClosed
+
+    try:
+        while True:
+            msg = await ws.recv()
+            seen += 1
+            if seen > limit:
+                raise SessionError("application message limit")
+            if isinstance(msg, bytes):
+                raise SessionError("unexpected body")
+            if frames.decode(msg.encode())["type"] == "end":
+                return
+    except ConnectionClosed:
+        return
+
+
+def _z() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def send_text(node, own: str, rel: str, host: str, port: int, text: str,
+                    *, reply_to: str | None = None):
+    """主动发一件文字，等对方的 receipt / decline，然后双向 end 收尾。"""
+    obj = {"type": "message", "id": frames.new_id(), "text": text}
+    if reply_to is not None:
+        obj["reply_to"] = reply_to
+    raw = frames.encode(obj)
+    frames.decode(raw)
+    _record(node, rel, "out", obj["id"], raw, "unknown")     # 先落 unknown 再发（SPEC §四）
+
+    opts = dict(ssl=_ctx(node, own, rel, listen=False), subprotocols=[PROTOCOL], compression=None,
+                max_size=frames.MAX_CONTROL, max_queue=4, open_timeout=HANDSHAKE_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT)
+    async with asyncio.timeout(TOTAL_TIMEOUT):
+        async with connect(f"wss://{host}:{port}", **opts) as ws:
+            _check_peer(node, rel, ws)
+            await ws.send(raw.decode())
+            result = None
+            seen = 0
+            while result is None:
+                msg = await ws.recv()
+                seen += 1
+                if seen > MAX_PER_ROUND:
+                    raise SessionError("application message limit")
+                if isinstance(msg, bytes):
+                    raise SessionError("unexpected body")
+                ctrl = frames.decode(msg.encode())
+                kind = ctrl["type"]
+                if kind == "end":
+                    continue                       # 对方先收尾，继续等我的结果
+                if kind not in ("receipt", "decline"):
+                    raise SessionError("unexpected response")
+                if ctrl.get("reply_to") != obj["id"]:
+                    raise SessionError("reply_to mismatch")
+                result = "peer-stored" if kind == "receipt" else "declined"
+                with node.txn():
+                    node.db.execute(
+                        "UPDATE item SET state=? WHERE rel=? AND side='out' AND id=?",
+                        (result, rel, obj["id"]))
+            # 我这轮没有新件了：按 SPEC「发起方收到 receipt/decline 后发 end」
+            await ws.send(frames.encode({"type": "end", "id": frames.new_id()}).decode())
+            await _read_until_end(ws, seen)
+            return {"state": result, "id": obj["id"]}
+
+
+async def receive_once(node, own: str, rel: str, host: str, port: int, *, allow=True, ready=None):
+    """监听一轮：收一件文字，回 receipt / decline，等对方 end，再回自己的 end。"""
+    done = asyncio.get_running_loop().create_future()
+    busy = False
+
+    async def handler(ws):
+        nonlocal busy
+        if busy:
+            await ws.close(1013)
+            return
+        busy = True
+        try:
+            _check_peer(node, rel, ws)
+            got = None
+            seen = 0
+            ended = False
+            async with asyncio.timeout(TOTAL_TIMEOUT):
+                while True:
+                    msg = await ws.recv()
+                    seen += 1
+                    if seen > MAX_PER_ROUND:
+                        raise SessionError("application message limit")
+                    if isinstance(msg, bytes):
+                        raise SessionError("unexpected body")
+                    ctrl = frames.decode(msg.encode())
+                    if ctrl["type"] == "end":
+                        break
+                    if ctrl["type"] != "message":
+                        raise SessionError("this step only accepts message")
+                    mid = ctrl["id"]
+                    raw = frames.encode(ctrl)
+                    if got is not None and got != mid:
+                        raise SessionError("second proposal in one round")
+                    got = mid
+                    if allow:
+                        _record(node, rel, "in", mid, raw, "stored")
+                        await ws.send(frames.encode({"type": "receipt", "id": frames.new_id(),
+                                                    "reply_to": mid, "stage": "stored"}).decode())
+                    else:
+                        await ws.send(frames.encode({"type": "decline", "id": frames.new_id(),
+                                                     "reply_to": mid}).decode())
+                    if not ended:
+                        # 本端不再发起新件 → 先收尾（SPEC：没新件的一方先发 end），继续读对向
+                        await ws.send(frames.encode({"type": "end", "id": frames.new_id()}).decode())
+                        ended = True
+            if not done.done():
+                done.set_result(got)
+        except Exception as exc:                      # 把失败传给调用方，不吞
+            if not done.done():
+                done.set_exception(exc)
+
+    opts = dict(ssl=_ctx(node, own, rel, listen=True), subprotocols=[PROTOCOL], compression=None,
+                max_size=frames.MAX_CONTROL, max_queue=4, open_timeout=HANDSHAKE_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT)
+    async with serve(handler, host, port, origins=[None], **opts):
+        if ready:
+            ready()
+        return await done
+
