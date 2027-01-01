@@ -1,5 +1,7 @@
 # lab/n2-deposit · N2 错峰与代存（最简切片）
 
+> **现行 = schema v3（2027-01-02 webgpt 04 合同：T/R/H 三期限）。** 下面的早期段落（v1/v2）留作历史；接口以 v3 段为准。
+
 `handoff/H1/NEXT.md` 的 N2 本地切片：**寄件人 S、保管者 K、收件人 R 永不同时在线**。
 `deposit / list / take / expire / refuse` 状态机，密封用 X25519 ECDH → HKDF-SHA256 → AES-256-GCM（合成，不是 CMS）。
 
@@ -66,3 +68,21 @@ python demo.py             # 6 步演示 → N2 LOCAL OK
 - **`expires_at` 只管第一次取件**：`deposited` 到期 → `expired`（`sweep` 只扫 deposited）。`claimed` 之后不受 `expires_at` 限制——还能重取、也能 `confirm` 结清（提交后回执前退出只补确认，不因过期丢掉）。
 - **`init_keeper` 只建新库**：路径下已有 `state.sqlite` 且 `user_version != 2` → 抛 `DepositError`，不改它的版本号；已是 v2 时任返回（幂等）。
 - 用 Dot 的未执行夹具（跨进程 before_commit/after_commit/confirm_only）在本机实跑：`PASS: local recovery without second durable commit`（作者自跑，不算独立复核）。
+
+## 2027-01-02 · v3 三期限合同（T / R / H）——webgpt 04 确认
+
+新票三个时刻（`deposit(..., expires_at=T, hard_until=H, recover_span=600)`，要求 `now < T <= H`、span 正整数）：
+
+| 时刻 | 字段 | 含义 |
+|---|---|---|
+| T | `expires_at` | 首次取件截止：`deposited` 到 T → `expired`（`expired_reason='missed'`）|
+| R | `recover_until` | 中断恢复截止：**首次成功取件时一次定为 `min(now+recover_span, H)`，之后不刷新**（重取/重启/扫表/补确认都不改）|
+| H | `hard_until` | 保管硬截止：`claimed` 到 H → `expired`（`expired_reason='unknown'`），释放配额 |
+
+- `take`：`deposited` 且 now<T → 首取成功（claimed，写 R）；`claimed` 且 now<R → 同件重取；**R ≤ now < H → `RecoveryClosed`（state 仍 claimed）**；任何 now≥H → `Expired(reason='unknown')`。
+- `confirm`：`claimed` 且 now<H → `taken`（幂等 `already`）；`now≥H` → `Expired`（不再接受新结清）；`deposited` 且 now<T → `NotTaken`；now≥T → `Expired(missed)`。
+- `sweep_expired`：`deposited` 到 T、`claimed` 到 H 两处都落 expired（`expired_reason` 区分 missed / unknown）；**不会把 taken 改回**。
+- 配额：`deposited`+`claimed` 保守计活动槽（R 到 H 间仍占一槽）；`deposit()` 投递前先 sweep 再数 → H 后即使没手动 sweep 也腾槽。
+- 错误可辨：`Expired.reason` ∈ `'missed'`（未首取）/ `'unknown'`（已取未结清到 H）；`RecoveryClosed` = 只是正文关了。
+- **旧库兼容**：v2 库照旧按 v2 规则跑（claimed 可一直重取、无 H；`deposit` 不带 hard_until）；v1 仍拒；不自动迁移。
+- 测试 31 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 31 OK；`python demo.py` → N2 LOCAL OK。
