@@ -6,11 +6,40 @@ import ssl
 from contextlib import ExitStack, contextmanager
 
 from websockets.asyncio.client import connect
-from websockets.asyncio.server import serve
+from websockets.asyncio.server import ServerConnection, serve
 
 import contact
 from session import exchange
 from wire import MAX, PROTO, decode, digest, identifier, require
+
+OPEN_TIMEOUT, CLOSE_TIMEOUT = 5, 2
+HANDSHAKES = 4  # 未认证连接并发上限（节点级，同一进程共用）
+
+class BoundedConnection(ServerConnection):
+    """握手阶段的并发上限：超出的连接在进入握手前就关掉。
+
+    live 在 connection_made / connection_lost 里增减；未计数的连接直接丢，
+    不调用父类的 connection_lost（那时 attributes 还没建好）。
+    """
+
+    limit = HANDSHAKES
+    live = 0
+
+    def connection_made(self, transport):
+        cls = type(self)
+        if cls.live >= cls.limit:
+            transport.close()
+            return
+        cls.live += 1
+        self._counted = True
+        super().connection_made(transport)
+
+    def connection_lost(self, exc):
+        if not getattr(self, "_counted", False):
+            return
+        self._counted = False
+        type(self).live -= 1
+        super().connection_lost(exc)
 
 
 @contextmanager
@@ -87,8 +116,8 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
             compression=None,
             max_size=MAX,
             max_queue=4,
-            open_timeout=5,
-            close_timeout=2,
+            open_timeout=OPEN_TIMEOUT,
+            close_timeout=CLOSE_TIMEOUT,
         )
 
         async def talk(ws):
@@ -123,7 +152,9 @@ async def run(store, rel, listen, host, port, key=None, retry=False, ready=None,
                     if not done.done():
                         done.set_exception(e)
 
-            async with serve(handler, host, port, origins=[None], **opts):
+            async with serve(
+                handler, host, port, origins=[None], create_connection=BoundedConnection, **opts
+            ):
                 if ready:
                     ready()
                 return await done
