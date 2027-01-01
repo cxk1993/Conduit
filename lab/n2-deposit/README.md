@@ -82,7 +82,8 @@ python demo.py             # 6 步演示 → N2 LOCAL OK
 - `take`：`deposited` 且 now<T → 首取成功（claimed，写 R）；`claimed` 且 now<R → 同件重取；**R ≤ now < H → `RecoveryClosed`（state 仍 claimed）**；任何 now≥H → `Expired(reason='unknown')`。
 - `confirm`：`claimed` 且 now<H → `taken`（幂等 `already`）；`now≥H` → `Expired`（不再接受新结清）；`deposited` 且 now<T → `NotTaken`；now≥T → `Expired(missed)`。
 - `sweep_expired`：`deposited` 到 T、`claimed` 到 H 两处都落 expired（`expired_reason` 区分 missed / unknown）；**不会把 taken 改回**。
+- `keeper_refuse(keeper, ticket, now=…)`：**同一事务先按 now 判到期**——deposited 过 T → expired/missed、claimed 过 H → expired/unknown（不改 refused）；未到期才 refused。与「先 sweep 再拒保」结果一致；v2 不看时间。
 - 配额：`deposited`+`claimed` 保守计活动槽（R 到 H 间仍占一槽）；`deposit()` 投递前先 sweep 再数 → H 后即使没手动 sweep 也腾槽。
 - 错误可辨：`Expired.reason` ∈ `'missed'`（未首取）/ `'unknown'`（已取未结清到 H）；`RecoveryClosed` = 只是正文关了。
 - **旧库兼容**：v2 库照旧按 v2 规则跑（claimed 可一直重取、无 H；`deposit` 不带 hard_until）；v1 仍拒；不自动迁移。
-- 测试 31 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 31 OK；`python demo.py` → N2 LOCAL OK。
+- 测试 35 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 31 OK；`python demo.py` → N2 LOCAL OK。

@@ -465,16 +465,34 @@ def confirm(keeper, ticket: str, *, now=None) -> str:
         db.close()
 
 
-def keeper_refuse(keeper, ticket: str) -> None:
-    """保管者可以不干了：只说这一件不保管，内容原样留着等主人处理或清理。"""
+def keeper_refuse(keeper, ticket: str, *, now=None) -> None:
+    """保管者可以不干了：只说这一件不保管，内容原样留着等主人处理或清理。
+
+    v3：同一事务里按 now 先判到期——deposited 过 T 记 expired/missed、claimed 过 H 记
+    expired/unknown（不再改 refused），与「先 sweep 再拒保」结果一致；未到期才 refused。
+    v2：老行为（不看时间）。"""
+    now_i = _now(now)
     db = _conn(keeper)
     try:
+        ver = _ver(db)
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT state FROM deposit WHERE ticket=?", (ticket,)).fetchone()
+        row = db.execute("SELECT * FROM deposit WHERE ticket=?", (ticket,)).fetchone()
         if row is None:
             db.execute("ROLLBACK")
             raise NoSuchTicket(ticket)
-        if row["state"] in ("deposited", "claimed"):
+        st = row["state"]
+        if st in ("deposited", "claimed"):
+            if ver >= 3:
+                if st == "deposited" and now_i >= row["expires_at"]:
+                    db.execute("UPDATE deposit SET state='expired', expired_reason='missed' "
+                               "WHERE ticket=?", (ticket,))
+                    db.execute("COMMIT")
+                    return
+                if st == "claimed" and now_i >= row["hard_until"]:
+                    db.execute("UPDATE deposit SET state='expired', expired_reason='unknown' "
+                               "WHERE ticket=?", (ticket,))
+                    db.execute("COMMIT")
+                    return
             db.execute("UPDATE deposit SET state='refused' WHERE ticket=?", (ticket,))
         db.execute("COMMIT")
     finally:
