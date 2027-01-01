@@ -41,7 +41,7 @@ def run_case(events: list[str]) -> dict:
             if ev == "offer":
                 trace.append(recv.on_offer(offer_raw("r1")))
             elif ev == "changed":
-                trace.append(recv.on_changed(offer_raw("r2")))
+                trace.append(recv.on_offer(offer_raw("r2")))
             elif ev == "approve":
                 trace.append(recv.approve("一次校样复核", utc_plus(24)))
             elif ev == "deny":
@@ -53,7 +53,7 @@ def run_case(events: list[str]) -> dict:
             elif ev == "bytes":
                 trace.append(recv.on_bytes(BODY))
             elif ev == "corrupt":
-                trace.append(recv.on_corrupt())
+                trace.append(recv.on_bytes(b'bad'))
             elif ev == "ack":
                 trace.append(recv.ack())
             elif ev == "hide":

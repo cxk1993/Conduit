@@ -7,8 +7,30 @@ from __future__ import annotations
 
 import datetime
 import sqlite3
+import functools
+from wire import control, digest
 from contextlib import contextmanager
 from pathlib import Path
+
+REL_BYTES, NODE_BYTES = 16 << 20, 64 << 20
+REL_RECORDS, NODE_RECORDS = 4096, 16384
+
+
+def future(value):
+    try:
+        t = datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        return t.strftime("%Y-%m-%dT%H:%M:%SZ") == value and value > utc()
+    except (TypeError, ValueError):
+        return False
+
+
+def atomic(fn):
+    @functools.wraps(fn)
+    def invoke(self, *args, **kwargs):
+        with tx(self.store.db):
+            return fn(self, *args, **kwargs)
+    return invoke
+
 
 SCHEMA_VERSION = 3
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
@@ -47,14 +69,18 @@ def connect(path, *, create: bool = False) -> sqlite3.Connection:
 @contextmanager
 def tx(db: sqlite3.Connection):
     """短事务：BEGIN IMMEDIATE … COMMIT，出错回滚。"""
+    if db.in_transaction:
+        # Helpers share their caller's immediate transaction. Exceptions propagate.
+        yield db
+        return
     db.execute("BEGIN IMMEDIATE")
     try:
         yield db
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
-    else:
         db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
 
 
 class Store:
@@ -129,25 +155,78 @@ class Store:
                 (stopped, rel, side, item_id),
             )
 
-    def store_bytes(self, rel, item_id, data: bytes, *, epoch: int):
-        """提交：写 bytes、state=stored、花掉许可、释放预留、记证据，同一事务。"""
+    def live_grant(self, rel, item_id):
+        p, g = self.relationship(rel), self.grant(rel, item_id)
+        row = self.item(rel, "in", item_id)
+        return bool(p and p["phase"] == "active" and row and row["state"] == "approved"
+                    and not row["stopped"] and g and g["state"] == "live" and g["purpose"].strip()
+                    and g["epoch"] == p["epoch"] and future(g["until_utc"])
+                    and g["raw_digest"] == digest(row["raw"]))
+
+    def admits(self,rel):
+        # New work stops at 90%. Reserve the remaining capacity for current work.
+        for scope,limit in ((rel,REL_RECORDS),(None,NODE_RECORDS)):
+            suffix=" WHERE rel=?" if scope else ""
+            used=sum(self.db.execute("SELECT COUNT(*) FROM "+table+suffix,
+                     (scope,) if scope else ()).fetchone()[0]
+                     for table in ("item","attempt","evidence"))
+            if used+2>limit*9//10:
+                return False
+        return True
+
+    def capacity(self, rel, extra=0):
+        for scope, limit in ((rel,REL_BYTES),(None,NODE_BYTES)):
+            suffix = " WHERE rel=?" if scope else ""
+            params = (scope,) if scope else ()
+            used = sum(self.db.execute(
+                "SELECT COALESCE(SUM("+col+"),0) FROM "+table+suffix, params
+            ).fetchone()[0] for table,col in (("item","length(bytes)"),("reserved","n")))
+            if used + extra > limit:
+                return False
+        return True
+
+    def store_bytes(self, rel, item_id, data: bytes, *, epoch: int, session_id: str):
+        """Recheck eligibility, reservation, content, and budget in the same write."""
         with tx(self.db):
-            cur = self.db.execute(
-                "UPDATE item SET bytes=?, state='stored' WHERE rel=? AND side='in' AND id=? "
-                "AND kind='offer' AND state='approved'",
-                (data, rel, item_id),
-            )
-            if cur.rowcount != 1:
-                raise ValueError("item not in approved state")
-            self.db.execute(
-                "UPDATE grant_record SET state='spent' WHERE rel=? AND side='in' AND id=? AND epoch=?",
-                (rel, item_id, epoch),
-            )
-            self.db.execute("DELETE FROM reserved WHERE rel=? AND id=?", (rel, item_id))
-            self.db.execute(
-                "INSERT INTO evidence(at_utc,rel,side,id,event) VALUES(?,?,'in',?,'stored')",
-                (utc(), rel, item_id),
-            )
+            row = self.item(rel, "in", item_id)
+            res = self.reserved(rel, item_id)
+            if (not self.live_grant(rel, item_id) or epoch != self.relationship(rel)["epoch"]
+                    or not res or res["session_id"] != session_id or not future(res["until_utc"])
+                    or res["n"] != len(data) or not self.capacity(rel)):
+                return False
+            m = control(row["raw"])
+            if (m["type"] != "offer" or m["id"] != item_id or m["size"] != len(data)
+                    or m["sha256"] != digest(data)):
+                return False
+            n = self.db.execute(
+                "UPDATE grant_record SET state='spent' WHERE rel=? AND side='in' AND id=? "
+                "AND epoch=? AND state='live' AND until_utc>?", (rel,item_id,epoch,utc())
+            ).rowcount
+            if n != 1:
+                return False
+            n = self.db.execute(
+                "UPDATE item SET bytes=?,state='stored' WHERE rel=? AND side='in' "
+                "AND id=? AND state='approved' AND kind='offer'", (data,rel,item_id)
+            ).rowcount
+            if n != 1:
+                raise RuntimeError("inconsistent approval")
+            self.db.execute("DELETE FROM reserved WHERE session_id=? AND rel=? AND id=?",
+                            (session_id,rel,item_id))
+            self.add_evidence(rel,"stored",side="in",item_id=item_id)
+            return True
+
+    def freeze(self, rel):
+        with tx(self.db):
+            n = self.db.execute("UPDATE relationship SET phase='frozen',epoch=epoch+1 "
+                                "WHERE rel=? AND phase='active'",(rel,)).rowcount
+            if not n:
+                return
+            self.db.execute("UPDATE grant_record SET state='revoked' WHERE rel=? AND state='live'",(rel,))
+            self.db.execute("UPDATE item SET stopped=1 WHERE rel=? AND side='out'",(rel,))
+            self.db.execute("DELETE FROM reserved WHERE rel=?",(rel,))
+            self.db.execute("UPDATE endpoint SET enabled=0 WHERE rel=?",(rel,))
+            self.add_evidence(rel,"frozen")
+
 
     # ---------- evidence / attempts ----------
 
@@ -216,6 +295,8 @@ class Store:
     def reserve(self, session_id, rel, item_id, n, until_utc):
         """占位：同一写事务里检查后插入；(rel,id) 唯一，抢最后一份时至多一方成功。"""
         with tx(self.db):
+            if not self.capacity(rel,n):
+                raise OverflowError("budget")
             self.db.execute(
                 "INSERT INTO reserved(session_id,rel,id,n,until_utc) VALUES(?,?,?,?,?)",
                 (session_id, rel, item_id, n, until_utc),

@@ -29,14 +29,14 @@ def migrate(old_path: Path, new_path: Path) -> dict:
     if new_path.exists():
         raise FileExistsError(f"{new_path} 已存在；迁移只写新库")
 
-    src = sqlite3.connect(f"file:{old_path.as_posix()}?mode=ro", uri=True)
+    src = sqlite3.connect(old_path.resolve().as_uri() + "?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
 
     pin = src.execute("SELECT peer FROM binding").fetchone()["peer"]
     rel = "mig-" + pin[:12]
 
     store = Store(new_path, create=True)
-    store.add_relationship(rel, pin)
+    store.add_relationship(rel, pin, phase="readonly", disclose_stored=0)
 
     stats = {"rel": rel, "items": 0, "skipped": 0, "evidence": 0, "allowed_dropped": 0}
 
@@ -60,7 +60,7 @@ def migrate(old_path: Path, new_path: Path) -> dict:
             continue
         # old 'in' message rows stored with data NULL; old out offer rows carry payload
         store.insert_item(rel, side, item_id, kind, raw.encode("utf-8"),
-                          state=state, bytes_=data)
+                          state=state, bytes_=data, stopped=1)
         stats["items"] += 1
 
     stats["allowed_dropped"] = src.execute("SELECT COUNT(*) FROM allowed").fetchone()[0]
