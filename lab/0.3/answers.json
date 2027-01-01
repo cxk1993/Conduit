@@ -1,0 +1,183 @@
+{
+  "C01": {
+    "trace": [
+      "defer"
+    ],
+    "state": "pending",
+    "commits": 0
+  },
+  "C02": {
+    "trace": [
+      "defer",
+      "defer"
+    ],
+    "state": "pending",
+    "commits": 0
+  },
+  "C03": {
+    "trace": [
+      "defer",
+      "local",
+      "decline"
+    ],
+    "state": "refused",
+    "commits": 0
+  },
+  "C04": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "commit",
+      "receipt"
+    ],
+    "state": "stored",
+    "commits": 1
+  },
+  "C05": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "offline",
+      "close"
+    ],
+    "state": "approved",
+    "commits": 0
+  },
+  "C06": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "offline",
+      "accept",
+      "commit",
+      "receipt"
+    ],
+    "state": "stored",
+    "commits": 1
+  },
+  "C07": {
+    "trace": [
+      "defer",
+      "local",
+      "local",
+      "decline"
+    ],
+    "state": "revoked",
+    "commits": 0
+  },
+  "C08": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "local",
+      "decline"
+    ],
+    "state": "revoked",
+    "commits": 0
+  },
+  "C09": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "commit",
+      "offline",
+      "receipt"
+    ],
+    "state": "stored",
+    "commits": 1
+  },
+  "C10": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "commit",
+      "offline",
+      "local",
+      "decline"
+    ],
+    "state": "stored",
+    "commits": 1
+  },
+  "C11": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "close"
+    ],
+    "state": "approved",
+    "commits": 0
+  },
+  "C12": {
+    "trace": [
+      "defer",
+      "local",
+      "conflict"
+    ],
+    "state": "approved",
+    "commits": 0
+  },
+  "C13": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "commit",
+      "conflict"
+    ],
+    "state": "stored",
+    "commits": 1
+  },
+  "C14": {
+    "trace": [
+      "defer",
+      "local",
+      "stop",
+      "stop"
+    ],
+    "state": "approved",
+    "commits": 0
+  },
+  "C15": {
+    "trace": [
+      "local",
+      "decline"
+    ],
+    "state": "empty",
+    "commits": 0
+  },
+  "C16": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "local",
+      "decline"
+    ],
+    "state": "approved",
+    "commits": 0
+  },
+  "C17": {
+    "trace": [
+      "defer",
+      "local",
+      "accept",
+      "close"
+    ],
+    "state": "approved",
+    "commits": 0
+  },
+  "C18": {
+    "trace": [
+      "close"
+    ],
+    "state": "empty",
+    "commits": 0
+  }
+}

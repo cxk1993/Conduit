@@ -1,0 +1,346 @@
+[
+  {
+    "id": "C01",
+    "events": [
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer"
+      ],
+      "state": "pending",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C02",
+    "events": [
+      "offer",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "defer"
+      ],
+      "state": "pending",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C03",
+    "events": [
+      "offer",
+      "deny",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "decline"
+      ],
+      "state": "refused",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C04",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "bytes",
+      "ack"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "commit",
+        "receipt"
+      ],
+      "state": "stored",
+      "commits": 1
+    }
+  },
+  {
+    "id": "C05",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "drop",
+      "bytes"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "offline",
+        "close"
+      ],
+      "state": "approved",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C06",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "drop",
+      "offer",
+      "bytes",
+      "ack"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "offline",
+        "accept",
+        "commit",
+        "receipt"
+      ],
+      "state": "stored",
+      "commits": 1
+    }
+  },
+  {
+    "id": "C07",
+    "events": [
+      "offer",
+      "approve",
+      "revoke",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "local",
+        "decline"
+      ],
+      "state": "revoked",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C08",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "revoke",
+      "bytes"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "local",
+        "decline"
+      ],
+      "state": "revoked",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C09",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "bytes",
+      "drop",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "commit",
+        "offline",
+        "receipt"
+      ],
+      "state": "stored",
+      "commits": 1
+    }
+  },
+  {
+    "id": "C10",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "bytes",
+      "drop",
+      "hide",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "commit",
+        "offline",
+        "local",
+        "decline"
+      ],
+      "state": "stored",
+      "commits": 1
+    }
+  },
+  {
+    "id": "C11",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "corrupt"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "close"
+      ],
+      "state": "approved",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C12",
+    "events": [
+      "offer",
+      "approve",
+      "changed"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "conflict"
+      ],
+      "state": "approved",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C13",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "bytes",
+      "changed"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "commit",
+        "conflict"
+      ],
+      "state": "stored",
+      "commits": 1
+    }
+  },
+  {
+    "id": "C14",
+    "events": [
+      "offer",
+      "approve",
+      "pin-change",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "stop",
+        "stop"
+      ],
+      "state": "approved",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C15",
+    "events": [
+      "full",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "local",
+        "decline"
+      ],
+      "state": "empty",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C16",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "full",
+      "bytes"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "local",
+        "decline"
+      ],
+      "state": "approved",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C17",
+    "events": [
+      "offer",
+      "approve",
+      "offer",
+      "offer"
+    ],
+    "expected": {
+      "trace": [
+        "defer",
+        "local",
+        "accept",
+        "close"
+      ],
+      "state": "approved",
+      "commits": 0
+    }
+  },
+  {
+    "id": "C18",
+    "events": [
+      "bytes"
+    ],
+    "expected": {
+      "trace": [
+        "close"
+      ],
+      "state": "empty",
+      "commits": 0
+    }
+  }
+]
