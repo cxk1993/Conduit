@@ -168,14 +168,15 @@ class Node:
     def claim(self, slot, org, agent, *, now=None):
         """资源端的唯一占用：同一事务里查授权与现有占用。返回 dict。"""
         now = _now(now)
-        o = self.db.execute("SELECT state FROM org WHERE org=?", (org,)).fetchone()
-        if o is None or o["state"] != "active":
-            raise OrgDissolved(org)
-        auth = self._authority(org, agent, slot, now)
-        if auth is None:
-            raise NoAuthority("no live authority for this slot")
         cid = secrets.token_hex(8)
         with self.tx():
+            # 授权与组织状态都在同一 BEGIN IMMEDIATE 事务内读（复核备注 TOCTOU）
+            o = self.db.execute("SELECT state FROM org WHERE org=?", (org,)).fetchone()
+            if o is None or o["state"] != "active":
+                raise OrgDissolved(org)
+            auth = self._authority(org, agent, slot, now)
+            if auth is None:
+                raise NoAuthority("no live authority for this slot")
             row = self.db.execute("SELECT * FROM slot WHERE slot=?", (slot,)).fetchone()
             if row is None:
                 self.db.execute(

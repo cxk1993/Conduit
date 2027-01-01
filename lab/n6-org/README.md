@@ -4,7 +4,7 @@
 唯一占用由有权资源端在同一事务里判。两份真实而冲突的声明相遇 → 只冻该时段，其他照常。**
 
 ```
-python test_org.py     # 11 tests OK
+python test_org.py     # 12 tests OK
 python demo.py         # 8 步演示 → N6 LOCAL OK
 ```
 
@@ -32,5 +32,6 @@ python demo.py         # 8 步演示 → N6 LOCAL OK
 
 - 单机同库、合成数据；没有网络、没有多设备、没有签署与验签
 - `rule` 只是调用方给的字符串：没有实现成员表决 / 签署 / 账本
+- `resolve` 不重验 winner 所属组织当前状态（裁决正当性在 `rule` 的约定方，不在本切片）
 - 没有实现「代表退出后指定继承人」与申诉
 - 仲裁 / 争议解决 / 跨组织 GA（`Fabric` 类）都没做

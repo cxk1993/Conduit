@@ -89,6 +89,17 @@ class Claims(Base):
             self.n.resolve(SLOT, "whatever", rule="", now=NOW + 10)
         self.assertEqual(self.n.slot(SLOT)["state"], "contested")
 
+    def test_open_conflict_lifecycle(self):
+        # 没冲突时没有 open conflict
+        self.assertIsNone(self.n.open_conflict(SLOT))
+        a = self.n.claim(SLOT, "A", "agent-A", now=NOW)
+        self.assertIsNone(self.n.open_conflict(SLOT))
+        self.n.claim(SLOT, "B", "agent-B", now=NOW)
+        cid = self.n.open_conflict(SLOT)
+        self.assertIsNotNone(cid)
+        self.n.resolve(SLOT, a["claim"], rule="先到先得", now=NOW + 10)
+        self.assertIsNone(self.n.open_conflict(SLOT))
+
 
 class Authority(Base):
     def test_expired_delegation(self):
