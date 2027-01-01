@@ -42,6 +42,9 @@ class Base(unittest.TestCase):
             self.store.close()
         except Exception:
             pass
+        # 先跑 addCleanup（例如 CardTests 的 peer.close），再删临时目录。
+        # Windows 上 sqlite 句柄未关时 TemporaryDirectory.cleanup 会报 WinError 32。
+        self.doCleanups()
         self.tmp.cleanup()
 
 
