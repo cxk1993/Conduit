@@ -22,7 +22,7 @@ python demo_eval.py
 
 - `schema.sql` — 原始记录表、授权/范围表、派生物与来源依据表、在途摘要任务、检索索引、查询缓存、通知与审计表
 - `board.py` — `DualBoardStore` 查询与状态机 API
-- `test_dual_board.py` — 11 项单元测试
+- `test_dual_board.py` — 14 项单元测试
 - `demo_eval.py` — 零模型同预算发现评估 + 在途撤权演示
 
 ## 尚不能推出

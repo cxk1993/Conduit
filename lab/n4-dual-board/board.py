@@ -97,7 +97,10 @@ class DualBoardStore:
         return self._bump_meta_epoch("grant_epoch")
 
     def _bump_data_epoch(self) -> int:
-        return self._bump_meta_epoch("data_epoch")
+        next_epoch = self._bump_meta_epoch("data_epoch")
+        # Purge invalidated and stale data_epoch cache rows
+        self.conn.execute("DELETE FROM query_cache WHERE valid = 0 OR cache_key NOT LIKE ?", (f"%|%|%|{next_epoch}|%",))
+        return next_epoch
 
     def _audit(self, event_type: str, detail: dict[str, Any], ts: str | None = None) -> None:
         self.conn.execute(
@@ -454,7 +457,7 @@ class DualBoardStore:
         ts = finished_at or utc_now()
         with self.conn:
             job = self.conn.execute(
-                "SELECT job_id, derivative_id, requested_by_principal, requested_by_role, status "
+                "SELECT job_id, derivative_id, requested_by_principal, requested_by_role, status, reason "
                 "FROM derivative_jobs WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
@@ -481,9 +484,10 @@ class DualBoardStore:
                     "status": real_status,
                 }
             if job["status"] != "running":
+                reject_reason = job["reason"] or job["status"]
                 self._audit(
                     "late_summary_rejected",
-                    {"job_id": job_id, "derivative_id": did, "reason": job["status"]},
+                    {"job_id": job_id, "derivative_id": did, "reason": reject_reason},
                     ts,
                 )
                 return {
@@ -493,7 +497,7 @@ class DualBoardStore:
                     "idempotent": False,
                     "already_completed": False,
                     "status": "invalidated",
-                    "reason": job["reason"] if "reason" in job.keys() else job["status"],
+                    "reason": reject_reason,
                 }
 
             deriv = self.conn.execute(
@@ -806,7 +810,7 @@ class DualBoardStore:
         query: str,
         use_cache: bool = True,
     ) -> dict[str, Any]:
-        """先按授权过滤，再检索与计数；缓存绑定 grant_epoch 并在撤权后立即失效。"""
+        """先按授权过滤，再检索与计数；缓存绑定 grant_epoch 与 data_epoch，在撤权或跨连接数据变更后立即失效。"""
         allowed_list = self.allowed_scopes(principal_id, role_name)
         allowed = set(allowed_list)
         epoch = self.grant_epoch()
