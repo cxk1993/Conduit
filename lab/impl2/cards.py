@@ -154,8 +154,9 @@ def issue(store, name: str, purpose: str, entries, *, ttl_hours: int = 24, note:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=7))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName("inbox.invalid")]), critical=False)
-        # 自签证书既要当叶子也要当对方的信任锚（否则 TLS 层不会索要客户端证书）
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        # 互通实测：参考实现要求卡上证书带 BasicConstraints 且 CA=False
+        # （CA:TRUE 被拒为 invalid format；没有该扩展报 ExtensionNotFound）。SPEC 未写。
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
     der = cert.public_bytes(serialization.Encoding.DER)
