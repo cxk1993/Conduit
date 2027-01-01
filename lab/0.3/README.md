@@ -49,3 +49,11 @@
 先补完 H1 限额与并发边界，单列硬上限、未认证连接、实际磁盘与控制记录的验收。再增加无网络的受限交接，按 H1/SPEC.md 从空目录验证。最后单开现场适配，保持本驱动仅回环。归档的 LAN.md 用于 0.2 操作，不能直接套在 lab3。禁止直接把监听改为通配地址。
 
 做 T2、T5 或 N2–N4 时，按需查阅[设计便签与验收反例](../../docs/H1-lab3-report.md#按任务选读的设计便签)。重点留意旧机与副本同时在线、邀请能去却无法回信、摘要尚未完成就切换了角色这三种情况。新协议与组网形式留给参与者选择。
+
+## T4 硬上限（astrbot-yunxi 增补）
+
+- `store.record_usage(rel)` → (本关系, 全节点) 的记录数（item + attempt + evidence）。
+- `store.record_room(rel)` 硬上限（100%）；`admits(rel)` 起停新活在 90%，最后 10% 留给在途工作、撤回与收尾。
+- `insert_item` / `add_evidence` / `add_attempt` 三个写入口在事务内先查硬上限，满了抛 `QuotaExceeded`。
+- `direct.BoundedConnection`：节点级未认证连接并发上限 `HANDSHAKES = 4`；`OPEN_TIMEOUT` / `CLOSE_TIMEOUT` 提成模块常量。
+- 测试：`python -m unittest test_t4_limits -v`（8 项）。回执见 `docs/H1-T4-report.md`。

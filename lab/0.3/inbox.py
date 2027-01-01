@@ -13,7 +13,7 @@ import direct
 import session
 from policy import Receiver, utc_plus
 from store import Store
-from wire import MAX, control, digest, identifier, require
+from wire import MAX, control, digest, identifier, mark, require
 
 
 def main():
@@ -146,6 +146,7 @@ if __name__ == "__main__":
 
     try:
         print(json.dumps(main(), ensure_ascii=True))
+        mark("process.exit")
     except Exception as e:
         code = (
             5
