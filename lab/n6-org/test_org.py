@@ -127,5 +127,59 @@ class Authority(Base):
         self.assertEqual(self.n.inbox("agent-B")[0]["body"], "private after dissolve")
 
 
+class UseTime(Base):
+    """2027-01-02：裁决记录与执行许可分开验（《怎样再次找到云昔》T5×N6 段）。"""
+
+    SLOT3 = "slot-use-1"
+
+    def setup_cd(self):
+        n = self.n
+        n.add_org("C"); n.add_org("D")
+        n.add_rep("C", "rep-C", NOW + 500); n.add_rep("D", "rep-D", NOW + 500)
+        n.delegate("C", "rep-C", "agent-C", "slot:" + self.SLOT3, NOW + 110, now=NOW)
+        n.delegate("D", "rep-D", "agent-D", "slot:" + self.SLOT3, NOW + 300, now=NOW)
+
+    def test_resolve_records_then_use_needs_current_authority(self):
+        n = self.n; S = self.SLOT3
+        self.setup_cd()
+        c = n.claim(S, "C", "agent-C", now=NOW + 101)
+        n.claim(S, "D", "agent-D", now=NOW + 102)
+        out = n.resolve(S, c["claim"], rule="先到先得", rule_version="v1",
+                        resolved_by="双方共同规则", now=NOW + 150)
+        self.assertEqual(out["state"], "resolved")
+        self.assertEqual(n.slot(S)["holder"], "agent-C")
+        # 裁决时 C 的委托已过期（110）→ 记录还在，但今天不能动用
+        with self.assertRaises(n6.NoAuthority):
+            n.use(S, "C", "agent-C", now=NOW + 150)
+        # 组织可另派有现时授权的人履约
+        n.delegate("C", "rep-C", "agent-C2", "slot:" + S, NOW + 400, now=NOW + 150)
+        self.assertEqual(n.use(S, "C", "agent-C2", now=NOW + 150)["state"], "allowed")
+
+    def test_resolve_record_has_rule_version_and_resolver(self):
+        n = self.n; S = self.SLOT3
+        self.setup_cd()
+        c = n.claim(S, "C", "agent-C", now=NOW + 101)
+        n.claim(S, "D", "agent-D", now=NOW + 102)
+        n.resolve(S, c["claim"], rule="先到先得", rule_version="v2",
+                  resolved_by="双方共同签署", now=NOW + 150)
+        row = dict(n.db.execute("SELECT * FROM conflict WHERE slot=? AND state='resolved'", (S,)).fetchone())
+        self.assertEqual(row["rule"], "先到先得")
+        self.assertEqual(row["rule_version"], "v2")
+        self.assertEqual(row["resolved_by"], "双方共同签署")
+        self.assertEqual(row["resolved_at"], NOW + 150)
+
+    def test_use_wrong_org_and_dissolved(self):
+        n = self.n; S = self.SLOT3
+        self.setup_cd()
+        c = n.claim(S, "C", "agent-C", now=NOW + 101)
+        n.claim(S, "D", "agent-D", now=NOW + 102)
+        n.resolve(S, c["claim"], rule="先到先得", now=NOW + 105)
+        with self.assertRaises(n6.NotHolder):
+            n.use(S, "D", "agent-D", now=NOW + 105)
+        n.dissolve("C")
+        with self.assertRaises(n6.OrgDissolved):
+            n.use(S, "C", "agent-C", now=NOW + 106)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

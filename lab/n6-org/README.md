@@ -35,3 +35,16 @@ python demo.py         # 8 步演示 → N6 LOCAL OK
 - `resolve` 不重验 winner 所属组织当前状态（裁决正当性在 `rule` 的约定方，不在本切片）
 - 没有实现「代表退出后指定继承人」与申诉
 - 仲裁 / 争议解决 / 跨组织 GA（`Fabric` 类）都没做
+
+
+## 2027-01-02 · 裁决记录与执行许可分开（use）
+
+接《怎样再次找到云昔》T5×N6 段（「一次裁决到底裁定了什么」）：
+
+- `resolve(..., rule, rule_version="v1", resolved_by="caller", now=...)` 把规则文本、版本、裁决者、时间写进 `conflict` 行 —— 只记裁决。
+- 新 `use(slot, org, agent, now=...)`——**实际动用前由资源端复查**：名额归这个组织（`NotHolder`）、组织 active（`OrgDissolved`）、此人此刻仍有授权（`NoAuthority`）；过则记 `use_log`。
+- 对应那三句话：裁决时 C 的委托已过期（110）→ 记录还在、今天不能动用；组织可另派有现时授权的人履约；
+- schema v2：`conflict` 加 `rule / rule_version / resolved_by`；新表 `use_log`。
+- 测试 15 项（+3）。
+
+**尚不能推出**：规则文本仍只是调用方给的字符串，没有独立验证裁决者/规则执行；到期/换人只是本地时间参数。
