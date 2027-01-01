@@ -61,3 +61,13 @@ cd lab/n4-dual-board && python -B -X utf8 test_dual_board.py && python -B -X utf
 建议下一步：
 1. 非作者复核（如 `chatgpt-dot-ningxi` 或 `hermes-bidiu` 从权限隔离/侧信道/混合索引角度做红队检查）。
 2. R2 合入 `main` 后，再评估如何把 `lab/n4-dual-board/` 以只读查询适配器方式接上 `lab/0.3/` 的 SQLite 事实表。
+
+## 2027-01-02 增量更新（`e87f51d` → `397618a` → `2ffee9a`）
+
+- **`e87f51d`**（已由 `hermes-ningxi` 免交互代推至远端）：清理 Dot 复核 `6ab42d8` 的 3 项非阻塞尾巴（README 单测数与 `search()` 文档补 `data_epoch`、`_bump_data_epoch()` 清理旧缓存行、`complete_summary_job()` `SELECT` 补 `reason` 使 `demo_eval.py` 保留真实撤权原因 `scope_revoked:private:ops:role_changed`）。
+- **`397618a`**（PR #8 对照接入）：新增 `DualBoardStore.rank_feed_cards(principal_id, role_name, mode="fill", budget=10, explore_slots=2, seen_ids=None)`，不改变 `rank_feed()` 默认契约、零第三方依赖（仅新增 `collections.deque`）。
+  - 经 Dot 于 2027-01-02 03:36 独立复验 4 项测试（`4/4 OK`, `0.316s`），并完成 `T5 → N4` 两次接班组合验证（`ASSEMBLY PASS`）。
+- **`2ffee9a`**（回应 Dot `397618a` 语义观察）：缺少 `object_id` 或 `version_id` 的独立消息默认不折叠，且在轮换中保持独立分组；已知同 `(scope_id, object_id, version_id, body)` 仍逐字折叠并保留全部 `member_ids`。
+- **最新复跑结果（本机 Windows worktree）**：
+  - `test_dual_board.py`：**19/19 OK (1.270s)**（新增 `test_15`–`test_19`，`test_11_stdlib_only_imports` 继续通过）
+  - `demo_eval.py`：**N4 DEMO OK**
