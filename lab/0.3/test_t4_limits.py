@@ -82,6 +82,40 @@ class RecordCeilingTests(Base):
         self.assertIsNone(self.r.row["bytes"])
         self.assertTrue(self.store.live_grant("rel-1", ID))
 
+    def test_repeated_pending_does_not_consume_reserve_band(self):
+        """F1 反例：90% 停新活之后，重复的 pending 回执不再写证据、不吃保留带。"""
+        self.assertEqual(self.r.on_offer(offer()), "defer")
+        used = self.store.record_usage("rel-1")[0]
+        with patch("store.REL_RECORDS", used + 10):
+            while self.store.admits("rel-1"):
+                self.store.add_evidence("rel-1", "fill")
+            before = self.store.record_usage("rel-1")[0]
+            for _ in range(20):
+                self.assertEqual(self.r.on_offer(offer()), "defer")
+            self.assertEqual(self.store.record_usage("rel-1")[0], before)
+            self.r.revoke()
+            self.assertEqual(self.r.state, "revoked")
+
+    def test_revoke_works_at_hard_ceiling_via_closing_slots(self):
+        """F1 反例：到达 100% 硬限之后，撤回仍要走得通（收尾槽位）。"""
+        self.assertEqual(self.r.on_offer(offer()), "defer")
+        used = self.store.record_usage("rel-1")[0]
+        with patch("store.REL_RECORDS", used + 5):
+            while self.store.record_room("rel-1"):
+                self.store.add_evidence("rel-1", "fill")
+            self.assertFalse(self.store.record_room("rel-1"))
+            self.r.revoke()
+            self.assertEqual(self.r.state, "revoked")
+            self.assertGreater(self.store.record_usage("rel-1")[0], used + 5)
+
+    def test_freeze_works_at_hard_ceiling_via_closing_slots(self):
+        used = self.store.record_usage("rel-1")[0]
+        with patch("store.REL_RECORDS", used + 5):
+            while self.store.record_room("rel-1"):
+                self.store.add_evidence("rel-1", "fill")
+            self.store.freeze("rel-1")
+            self.assertEqual(self.store.relationship("rel-1")["phase"], "frozen")
+
 
 class _Bounded(direct.BoundedConnection):
     limit = 2

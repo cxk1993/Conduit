@@ -14,6 +14,8 @@ from pathlib import Path
 
 REL_BYTES, NODE_BYTES = 16 << 20, 64 << 20
 REL_RECORDS, NODE_RECORDS = 4096, 16384
+CLOSING_SLOTS = 64  # 收尾专用：撤回/冻结/隐藏，可越过 100% 硬限的额外槽位
+CLOSING_EVENTS = frozenset({"revoked", "revoke-local", "frozen", "hidden"})
 
 
 class QuotaExceeded(RuntimeError):
@@ -178,10 +180,16 @@ class Store:
             ).fetchone()[0]
         return rel_used, node_used
 
-    def record_room(self, rel, extra=1):
-        """硬上限（100%）：到了就暂停并报告，不静默丢记录。"""
+    def record_room(self, rel, extra=1, closing=False):
+        """硬上限（100%）：到了就暂停并报告，不静默丢记录。
+
+        closing=True 的收尾事件（撤回/冻结/隐藏）可以借用 CLOSING_SLOTS 的额度，
+        保证到了硬限仍有可审计的失效安全路径。
+        """
         rel_used, node_used = self.record_usage(rel)
-        return rel_used + extra <= REL_RECORDS and node_used + extra <= NODE_RECORDS
+        rel_limit = REL_RECORDS + (CLOSING_SLOTS if closing else 0)
+        node_limit = NODE_RECORDS + (CLOSING_SLOTS if closing else 0)
+        return rel_used + extra <= rel_limit and node_used + extra <= node_limit
 
     def admits(self, rel):
         # New work stops at 90%. The last 10% is left for in-flight work, revoke and closing.
@@ -247,7 +255,7 @@ class Store:
 
     def add_evidence(self, rel, event, *, side=None, item_id=None, attempt_id=None, detail_digest=None):
         with tx(self.db):
-            if not self.record_room(rel):
+            if not self.record_room(rel, closing=event in CLOSING_EVENTS):
                 raise QuotaExceeded("record ceiling: " + str(rel))
             cur = self.db.execute(
                 "INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "

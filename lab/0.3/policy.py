@@ -88,7 +88,8 @@ class Receiver:
 
         r = self.row
         if r is not None and bytes(r["raw"]) != raw:
-            self._log("conflict", sha256_hex(raw))
+            if self.store.admits(self.rel):   # 保留下限：重复冲突不消耗保留带
+                self._log("conflict", sha256_hex(raw))
             self._close_window()
             return "conflict"
 
@@ -117,7 +118,7 @@ class Receiver:
                 return "decline"
             self.store.insert_item(self.rel, "in", self.item_id, "offer", raw, state="pending")
             self._log("pending")
-        else:
+        elif self.store.admits(self.rel):      # 保留下限：重复 pending 不消耗保留带
             self._log("pending")
         return "defer"
 
