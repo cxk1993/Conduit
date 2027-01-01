@@ -336,6 +336,86 @@ class DualBoardTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 self.assertIn(node.module.split(".")[0], allowed_roots)
 
+    def test_12_f1_cache_sees_new_message_across_connections(self) -> None:
+        # 复核项 F1：先缓存 0 命中，另一 SQLite 连接新增公开消息，默认重搜必须立刻命中 1 条
+        before = self.store.search("reader", "viewer", "新到达关键词", use_cache=True)
+        self.assertEqual(before["visible_count"], 0)
+        self.assertFalse(before["cache_hit"])
+
+        writer = DualBoardStore(self.db_path)
+        try:
+            writer.add_message(
+                message_id="m_new_pub",
+                scope_id="public",
+                sender_id="author_2",
+                body="补充说明：新到达关键词已发布",
+                created_at="2027-01-01T13:00:00Z",
+            )
+        finally:
+            writer.close()
+
+        after = self.store.search("reader", "viewer", "新到达关键词", use_cache=True)
+        self.assertEqual(after["visible_count"], 1)
+        self.assertFalse(after["cache_hit"])
+        self.assertEqual(after["hits"][0]["target_id"], "m_new_pub")
+        # 再次查询命中最新缓存
+        cached = self.store.search("reader", "viewer", "新到达关键词", use_cache=True)
+        self.assertEqual(cached["visible_count"], 1)
+        self.assertTrue(cached["cache_hit"])
+
+    def test_13_f2_idempotent_complete_summary_job_reports_real_status(self) -> None:
+        # 复核项 F2：已成功完成的摘要任务重复投递结果时，必须报真实终态 active + idempotent=True，而非 invalidated
+        self.store.request_summary_job(
+            job_id="job_ok",
+            derivative_id="d_ok",
+            principal_id="reader",
+            role_name="viewer",
+            target_scope_id="public",
+            source_message_ids=["m_pub"],
+            object_id="doc-1",
+            version_id="v1",
+        )
+        first = self.store.complete_summary_job("job_ok", "公开摘要正文")
+        self.assertTrue(first["accepted"])
+        self.assertEqual(first["status"], "active")
+
+        second = self.store.complete_summary_job("job_ok", "公开摘要正文")
+        self.assertFalse(second["accepted"])
+        self.assertTrue(second["idempotent"])
+        self.assertTrue(second["already_completed"])
+        self.assertEqual(second["status"], "active")
+        self.assertEqual([d["derivative_id"] for d in self.store.list_derivatives("reader", "viewer", "doc-1", "v1")], ["d_ok"])
+        self.assertEqual(len(self.store.list_audit_events("late_summary_rejected")), 0)
+
+    def test_14_f3_discovery_separates_misfold_from_budget_miss(self) -> None:
+        # 复核项 F3：3 位独立作者的可复核公开更正，无同源分组，budget=1 -> 误折叠=0，预算未命中=2
+        for i in range(3):
+            self.store.add_message(
+                message_id=f"m_ind_fix_{i}",
+                scope_id="public",
+                sender_id=f"ind_author_{i}",
+                kind="correction",
+                body=f"独立更正 #{i}",
+                is_correction=True,
+                verifiable_ref=f"ref:{i}",
+                created_at=f"2027-01-01T14:0{i}:00Z",
+            )
+        report = self.store.evaluate_discovery(
+            principal_id="reader",
+            role_name="viewer",
+            target_correction_ids={"m_ind_fix_0", "m_ind_fix_1", "m_ind_fix_2"},
+            forbidden_ids={"m_priv"},
+            budget=1,
+            explore_slots=1,
+        )
+        hyb = report["hybrid"]
+        self.assertEqual(hyb["returned"], 1)
+        self.assertEqual(hyb["top_k_found"], 1)
+        self.assertEqual(hyb["duplicate_slots"], 0)
+        self.assertEqual(hyb["misfolded_corrections"], 0)
+        self.assertEqual(hyb["budget_missed_corrections"], 2)
+        self.assertEqual(hyb["leaked_items"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

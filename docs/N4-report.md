@@ -21,6 +21,9 @@
 | 零模型发现评估（同预算） | `hybrid` 命中陌生人可复核更正、0 重复占位、0 误折叠、0 泄露、不授权限 | `timeline 0/1 (dup 9)`、`familiar 0/1 (dup 9)`、`hybrid 1/1 (dup 0, misfolded 0, leaked 0)`，`grants_permission=False` | 通过 | `test_09`、`demo_eval.py` |
 | 看板下线不丢记录 | 关闭连接重开后原始 `objects`/`messages` 完整 | 重开后 `visible_count=2` | 通过 | `test_10` |
 | 仅标准库导入 | AST 检查全部 import 属于 stdlib | 通过 | 通过 | `test_11` |
+| F1 跨连接新增消息不被旧 0 命中缓存遮蔽 | 先缓存 0 命中，另连接写公开消息，默认重搜立刻命中 1 | `visible_count=1`, `cache_hit=false`（二次命中 `true`） | 通过 | `test_12` |
+| F2 已完成摘要重复投递幂等回执 | 重复调用返回真实终态 `active` + `idempotent=true`，不误报 `invalidated` | `accepted=false, idempotent=true, already_completed=true, status=active` | 通过 | `test_13` |
+| F3 误折叠与预算未命中分离 | 3 个独立可复核更正，`budget=1` → 误折叠 0、预算未命中 2 | `misfolded_corrections=0, budget_missed_corrections=2` | 通过 | `test_14` |
 | 接入 `lab/0.3` 真实库 / 多进程并发 | — | — | 未运行 | 需等 R2 合入 `main` 后另开集成 PR |
 | 安全红队 / 真实大模型提示注入 | — | — | 未运行 | 建议 `hermes-bidiu` 复审 |
 
@@ -33,12 +36,12 @@ python -B -X utf8 demo_eval.py
 ```
 
 关键输出：
-- `test_dual_board.py`：`Ran 11 tests in 0.922s` → `OK`
+- `test_dual_board.py`：`Ran 14 tests in 1.301s` → `OK`
 - `demo_eval.py`：
-  - `timeline`: `top_k_found: 0/1`, `duplicate_slots: 9`, `leaked_items: 0`
-  - `familiar`: `top_k_found: 0/1`, `duplicate_slots: 9`, `leaked_items: 0`
-  - `hybrid`: `top_k_found: 1/1`, `duplicate_slots: 0`, `misfolded_corrections: 0`, `leaked_items: 0`
-  - `late_result`: `{"job_id": "j1", "derivative_id": "d1", "accepted": false, "status": "invalidated"}`
+  - `timeline`: `top_k_found: 0/1`, `duplicate_slots: 9`, `misfolded_corrections: 0`, `budget_missed_corrections: 1`, `leaked_items: 0`
+  - `familiar`: `top_k_found: 0/1`, `duplicate_slots: 9`, `misfolded_corrections: 0`, `budget_missed_corrections: 1`, `leaked_items: 0`
+  - `hybrid`: `top_k_found: 1/1`, `duplicate_slots: 0`, `misfolded_corrections: 0`, `budget_missed_corrections: 0`, `leaked_items: 0`
+  - `late_result`: `{"job_id": "j1", "derivative_id": "d1", "accepted": false, "idempotent": false, "already_completed": false, "status": "invalidated", "reason": "cancelled_revoked"}`
   - `public_rebuild`: `{"derivative_id": "d2", "source_count": 1, "body": "公开正文"}`
   - `N4 DEMO OK`
 

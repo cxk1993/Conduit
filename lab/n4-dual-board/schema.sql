@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 INSERT OR IGNORE INTO meta (key, value) VALUES ('grant_epoch', '1');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('data_epoch', '1');
 
 CREATE TABLE IF NOT EXISTS scopes (
     scope_id TEXT PRIMARY KEY,
