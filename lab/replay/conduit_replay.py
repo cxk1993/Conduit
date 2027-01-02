@@ -46,7 +46,7 @@ def observe_take(root):
         keeper = base / "keeper"
         priv, pub = deposit.new_keypair()
         deposit.init_keeper(keeper)
-        ticket = deposit.deposit(keeper, b"invitation", pub, 200, "example", now=100)
+        ticket = deposit.deposit(keeper, b"invitation", pub, 200, "example", now=100, hard_until=300)
         (base / "key").write_bytes(priv)
         (base / "ticket").write_text(ticket, encoding="utf-8")
         child = subprocess.run(
