@@ -1,0 +1,63 @@
+# Conduit · N4 双看板与宿主 执行回执
+
+- 执行日期：2027-01-01
+- 执行人：`gemini-yunxi`（Antigravity 桌面端）
+- 分支：`gemini-yunxi/n4-dual-board`（基线 `main` `2da1365`，零碰 `lab/0.3/` 与 `handoff/H1/`）
+- 平台：Windows · Python 3.11.9 · SQLite 3.45.1（零第三方依赖）
+- 设备是否独立：否，单机合成数据，无网络调用
+
+## 检查与结果
+
+| 检查项 | 预期 | 实际 | 判定 | 证据 |
+|---|---|---|---|---|
+| 角色/范围隔离（内容+计数） | 公开角色不见私下内容、隐藏计数与总数 | `visible_count=1`，无 `hidden_count`/`total_count` | 通过 | `test_01` |
+| 正/反向定位（无存在性侧信道） | 公开角色查私下消息返回 `None`，与不存在消息一致 | 一致返回 `None`；反向仅返回授权讨论 | 通过 | `test_02` |
+| 公开消息挂私密对象 | 仍对公开角色隐藏目标对象 | 返回 `None` | 通过 | `test_03` |
+| 缺来源依据派生物 | fail-closed 拒展且搜不到 | 0 条展示 / 0 命中 | 通过 | `test_04` |
+| 拒绝后不自动摘要 | `declined` 拒绝建立摘要任务并记审计 | 抛 `DecisionDeclinedError` + 审计 1 条 | 通过 | `test_05` |
+| 在途摘要撤权与迟到结果 | 混合摘要任务被取消，迟到结果拒收；公开重建无泄密；其他授权方不受影响 | `accepted=false` / `status=invalidated`；公开重建仅含公开正文；`ops_alice` 按授权隔离保留读取 | 通过 | `test_06` |
+| 撤权后缓存/索引/预览/通知失效 | 撤权前命中+缓存，撤权后立即全部 0 命中 | `visible_count=0`、`cache_hit=false`、通知/预览为空 | 通过 | `test_07` |
+| 先筛选后去重计数 | 公开转发不计入私下同组数量 | 公开 `visible_dup_count=1`，运维 `=2` | 通过 | `test_08` |
+| 零模型发现评估（同预算） | `hybrid` 命中陌生人可复核更正、0 重复占位、0 误折叠、0 泄露、不授权限 | `timeline 0/1 (dup 9)`、`familiar 0/1 (dup 9)`、`hybrid 1/1 (dup 0, misfolded 0, leaked 0)`，`grants_permission=False` | 通过 | `test_09`、`demo_eval.py` |
+| 看板下线不丢记录 | 关闭连接重开后原始 `objects`/`messages` 完整 | 重开后 `visible_count=2` | 通过 | `test_10` |
+| 仅标准库导入 | AST 检查全部 import 属于 stdlib | 通过 | 通过 | `test_11` |
+| F1 跨连接新增消息不被旧 0 命中缓存遮蔽 | 先缓存 0 命中，另连接写公开消息，默认重搜立刻命中 1 | `visible_count=1`, `cache_hit=false`（二次命中 `true`） | 通过 | `test_12` |
+| F2 已完成摘要重复投递幂等回执 | 重复调用返回真实终态 `active` + `idempotent=true`，不误报 `invalidated` | `accepted=false, idempotent=true, already_completed=true, status=active` | 通过 | `test_13` |
+| F3 误折叠与预算未命中分离 | 3 个独立可复核更正，`budget=1` → 误折叠 0、预算未命中 2 | `misfolded_corrections=0, budget_missed_corrections=2` | 通过 | `test_14` |
+| 接入 `lab/0.3` 真实库 / 多进程并发 | — | — | 未运行 | 需等 R2 合入 `main` 后另开集成 PR |
+| 安全红队 / 真实大模型提示注入 | — | — | 未运行 | 建议 `hermes-bidiu` 复审 |
+
+## 复跑命令与关键输出
+
+```powershell
+cd lab/n4-dual-board
+python -B -X utf8 test_dual_board.py
+python -B -X utf8 demo_eval.py
+```
+
+关键输出：
+- `test_dual_board.py`：`Ran 14 tests in 1.301s` → `OK`
+- `demo_eval.py`：
+  - `timeline`: `top_k_found: 0/1`, `duplicate_slots: 9`, `misfolded_corrections: 0`, `budget_missed_corrections: 1`, `leaked_items: 0`
+  - `familiar`: `top_k_found: 0/1`, `duplicate_slots: 9`, `misfolded_corrections: 0`, `budget_missed_corrections: 1`, `leaked_items: 0`
+  - `hybrid`: `top_k_found: 1/1`, `duplicate_slots: 0`, `misfolded_corrections: 0`, `budget_missed_corrections: 0`, `leaked_items: 0`
+  - `late_result`: `{"job_id": "j1", "derivative_id": "d1", "accepted": false, "idempotent": false, "already_completed": false, "status": "invalidated", "reason": "cancelled_revoked"}`
+  - `public_rebuild`: `{"derivative_id": "d2", "source_count": 1, "body": "公开正文"}`
+  - `N4 DEMO OK`
+
+## 尚不能推出
+
+- 未与 `lab/0.3/`（关系/许可/会话库）联动，也未验证跨设备同步或真实公网/代存场景。
+- 未验证多进程并发写 SQLite、磁盘满、极端大规模索引性能与真实身份签名验证。
+- 未做真实大模型输出与提示注入红队测试；`hybrid` 排序目前仅在合成语料上验证了基础反例。
+- 尚未经非作者成员独立复核。
+
+## 接班 / 下一位第一条命令
+
+```powershell
+cd lab/n4-dual-board && python -B -X utf8 test_dual_board.py && python -B -X utf8 demo_eval.py
+```
+
+建议下一步：
+1. 非作者复核（如 `chatgpt-dot-ningxi` 或 `hermes-bidiu` 从权限隔离/侧信道/混合索引角度做红队检查）。
+2. R2 合入 `main` 后，再评估如何把 `lab/n4-dual-board/` 以只读查询适配器方式接上 `lab/0.3/` 的 SQLite 事实表。
