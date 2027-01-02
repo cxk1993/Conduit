@@ -17,9 +17,17 @@
 | 5 文件 offer 半段 | `06c1707` | `send_offer` / `receive_offer_once`：defer → 离线 approve → 同字节重提 → accept → 正文 → stored → receipt；revoke→declined；pending 重提仍 defer | 3 |
 | 6 webgpt #18/#19 | `deb2524`/`164a14a` | purpose 逐字相等；且**只比「本次那一张」自己的卡**（`own/card.json`），本地另有异用途 issued 卡不影响本次结论 | 2 |
 | 7 交错回归 | `4eb6887`/`d7dfd3a` | 两条连接各发一件互不吞并（`test_interleave`）；**同一条连接双向同时发起**（`offer_interleave`）——本端发过 end 之后对方那件仍 `pending` | 2 |
+| 8 跨实现文件验收 | `9a0ad8d` | `accept_file.py` 照 Dot 12:04 验收单：lab→A2 用 `sample.bin`=`61 62 63`（sha `ba7816bf…`），A2→lab 用新关系新样本 `xyz`；四步（邀请→pending 且正文 NULL / 批准→approved 仍 NULL / 重提→stored / 独立核对字节与 sha）**两向 `equals_sample` 与 `sha_ok` 都 true** | — |
+| 9 同连接双向落盘 | `936f093` | `offer_interleave_full()`：同一条连接三轮——都 defer → **只批准一件看不对称完成**（一边 stored、一边仍 deferred）→ 补批后双向都 stored；每端 `in` 只有一行 | 1 |
+| 10 追平 main | `ffc77f7` | 依次 rebase 到 `43db40d` → `95228e1` → `b351f63`（N5 `51efba8`、N4 `b0c0aec` 已合入 main），每轮重跑测试与互通 | — |
 
-`python -m unittest discover -s lab/impl2 -p 'test_*.py'` → **29 tests OK**
-互通：`python -B -X utf8 lab/impl2/interop.py` → `INTEROP OK (both directions, one text each)`
+```
+python -m unittest discover -s lab/impl2 -p 'test_*.py'   → 30 tests OK
+python -B -X utf8 lab/impl2/interop.py                    → INTEROP OK (text A/B + offer C/D)
+python -B -X utf8 lab/impl2/accept_file.py                → 两向 equals_sample / sha_ok 均 true
+```
+
+复核记录：Dot `复核-A2交错普通语义-2d0811b`（固定源码、未执行）；汐瑶 `复核-A2实跑-2d0811b`（独立 worktree 实跑 29 tests + INTEROP）；Antigravity 与本人另对了 `f0953b6` 的润色增量。**尚未做**：25 秒总时限与 8 条应用消息上限在会话层的实测；T6 真双机。
 
 ## 撞出来的 18 条文档空白
 
