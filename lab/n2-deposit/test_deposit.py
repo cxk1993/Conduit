@@ -237,6 +237,29 @@ class LifecycleContract(Base):
         finally:
             db.close()
 
+    def test_init_keeper_concurrent_threads(self):
+        import threading
+        path = Path(self.tmp.name) / "race-keeper"
+        results, errs = [], []
+        barrier = threading.Barrier(4)
+
+        def run():
+            try:
+                barrier.wait(5)
+                results.append(d.init_keeper(path))
+            except Exception as e:  # noqa: BLE001
+                errs.append(repr(e))
+
+        ts = [threading.Thread(target=run) for _ in range(4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errs, [])
+        self.assertEqual(len(results), 4)
+        tk = d.deposit(path, b"x", self.r_pub, NOW + 100, "p", now=NOW, hard_until=NOW + 200)
+        self.assertEqual(d.take(path, tk, self.r_priv, now=NOW + 1), b"x")
+
     def test_init_keeper_is_idempotent_for_v3(self):
         again = d.init_keeper(self.keeper)
         self.assertEqual(again, Path(self.keeper))
