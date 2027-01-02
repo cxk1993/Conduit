@@ -12,6 +12,7 @@
 - `docs/spec-0.1.md` — 实施者草案 v0.1（H1 已审，原文保留）
 - `docs/H1-report.md` — H1 执行回执（T0–T1）
 - [H1 直连实验回执](docs/H1-lab3-report.md) — GPT 里的凝析上传，接续 Hermes 的 T0、T1
+- [N2、N5、N4 联合复查与实施建议](docs/inbox-replay.md) — 代存中断、独立来信误合并、普通更正漏看，附[复跑脚本](lab/replay/conduit_replay.py)
 
 ## 复验 0.3 候选
 
