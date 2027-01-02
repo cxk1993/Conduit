@@ -129,6 +129,26 @@ class CardTests(unittest.TestCase):
                          self.issued["card_hash"], self.issued["fingerprint"])
         self.assertTrue(rel)                                        # 本次这对（同用途）照旧成功
 
+    def test_public_entry_needs_explicit_gate_and_is_recorded_as_public(self):
+        """汐瑶 T6 发现 #1/#2 的 A2 版：公网段默认拒，显式放行时 local_scope 要记成 public。"""
+        import os as _os
+        pub = "8.8.8.8"
+        with self.assertRaises(CardError):                      # 没开闸 → 一律拒
+            cards.issue(self.a, "甲", "公网入口", [(pub, 3443)])
+        _os.environ["CONDUIT_ALLOW_PUBLIC"] = "1"
+        try:
+            got = cards.issue(self.a, "甲", "公网入口", [(pub, 3443)])
+            rel = cards.bind(self.b, got["own"], Path(got["path"]), Path(got["public"]),
+                             got["card_hash"], got["fingerprint"])
+            ep = self.b.db.execute("SELECT local_scope FROM endpoint WHERE rel=? AND port=?",
+                                   (rel, 3443)).fetchone()
+            self.assertEqual(ep["local_scope"], "public")       # 证据看得出不是回环
+            cards.enable_endpoint(self.b, rel, pub, 3443)
+            self.assertEqual(self.b.db.execute(
+                "SELECT enabled FROM endpoint WHERE rel=? AND port=?", (rel, 3443)).fetchone()["enabled"], 1)
+        finally:
+            _os.environ.pop("CONDUIT_ALLOW_PUBLIC", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

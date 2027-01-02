@@ -9,6 +9,7 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import sqlite3
 import uuid
@@ -122,6 +123,15 @@ def encode_card(card: dict) -> bytes:
     return json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _scope(host: str) -> str:
+    ip = ipaddress.IPv4Address(host)
+    if ip.is_loopback:
+        return "loopback"
+    if ip.is_private:
+        return "private"
+    return "public"
+
+
 def issue(store, name: str, purpose: str, entries, *, ttl_hours: int = 24, note: str | None = None) -> dict:
     """在本节点目录里生成一套密钥/自签证书，并写出一张让别人来配对的卡。"""
     from cryptography import x509
@@ -136,7 +146,12 @@ def issue(store, name: str, purpose: str, entries, *, ttl_hours: int = 24, note:
         if not 1 <= int(port) <= 65535:
             raise CardError("bad port")
         if not (ip.is_loopback or ip.is_private):
-            raise CardError("lab only: loopback or private IPv4")
+            # 公网段：默认一律拒绝；仅当显式 CONDUIT_ALLOW_PUBLIC=1（T6 一类的受控实验）才放行，
+            # 且落库时记 local_scope='public'，让证据看得出这一条走的不是回环（汐瑶 T6 发现 #1/#2）
+            if os.environ.get("CONDUIT_ALLOW_PUBLIC") == "1" and ip.is_global:
+                pass
+            else:
+                raise CardError("lab only: loopback or private IPv4 (public needs CONDUIT_ALLOW_PUBLIC=1)")
 
     own = str(uuid.uuid4())
     folder = Path(store.path).parent / own
@@ -246,7 +261,7 @@ def bind(store, own: str, card_path, cert_path, card_hash: str, fingerprint: str
             store.db.execute(
                 "INSERT OR IGNORE INTO endpoint(rel,addr,port,local_scope,enabled) VALUES(?,?,?,?,0)",
                 (rel, e["host"], e["port"],
-                 "loopback" if ipaddress.IPv4Address(e["host"]).is_loopback else "private"),
+                 _scope(e["host"])),
             )
     store.db.execute("INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "
                      "VALUES(?,?,NULL,NULL,NULL,?,?)",
