@@ -343,6 +343,45 @@ class ContractV3(Base):
             d.deposit(self.keeper, b"x", self.r_pub, self.T, "p", now=NOW)  # 缺 H
 
 
+class RefuseOrderV3(Base):
+    """webgpt 06 §2 / 游击提醒：拒保先按同一事务的有效时间判到期，结果不依赖先没先 sweep。"""
+
+    def test_refuse_after_T_is_expired_missed(self):
+        t = d.deposit(self.keeper, b"b", self.r_pub, NOW + 200, "p", now=NOW,
+                      hard_until=NOW + 300)
+        d.keeper_refuse(self.keeper, t, now=NOW + 250)
+        m = self.meta(t)
+        self.assertEqual(m["state"], "expired")
+        self.assertEqual(m["expired_reason"], "missed")
+
+    def test_refuse_after_H_claimed_is_expired_unknown(self):
+        t = d.deposit(self.keeper, b"b", self.r_pub, NOW + 200, "p", now=NOW,
+                      hard_until=NOW + 300)
+        d.take(self.keeper, t, self.r_priv, now=NOW + 199)
+        d.keeper_refuse(self.keeper, t, now=NOW + 300)
+        m = self.meta(t)
+        self.assertEqual(m["state"], "expired")
+        self.assertEqual(m["expired_reason"], "unknown")
+
+    def test_refuse_before_deadline_is_refused(self):
+        t = d.deposit(self.keeper, b"b", self.r_pub, NOW + 200, "p", now=NOW,
+                      hard_until=NOW + 300)
+        d.keeper_refuse(self.keeper, t, now=NOW + 100)
+        self.assertEqual(self.meta(t)["state"], "refused")
+
+    def test_refuse_result_independent_of_sweep_order(self):
+        a = d.deposit(self.keeper, b"a", self.r_pub, NOW + 200, "p", now=NOW,
+                      hard_until=NOW + 300)
+        b = d.deposit(self.keeper, b"b", self.r_pub, NOW + 200, "p", now=NOW,
+                      hard_until=NOW + 300)
+        d.sweep_expired(self.keeper, now=NOW + 250)     # a 先被 sweep
+        d.keeper_refuse(self.keeper, a, now=NOW + 250)  # 已 expired → 不动
+        d.keeper_refuse(self.keeper, b, now=NOW + 250)  # 未 sweep → 自己判到期
+        ma, mb = self.meta(a), self.meta(b)
+        self.assertEqual((ma["state"], ma["expired_reason"]), ("expired", "missed"))
+        self.assertEqual((mb["state"], mb["expired_reason"]), ("expired", "missed"))
+
+
 class V2Compat(Base):
     """旧 v2 库：原约定不变（claimed 可一直重取、无 H）；v1 仍拒。"""
 
