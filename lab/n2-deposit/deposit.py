@@ -474,8 +474,8 @@ def keeper_refuse(keeper, ticket: str, *, now=None) -> None:
     now_i = _now(now)
     db = _conn(keeper)
     try:
-        ver = _ver(db)
         db.execute("BEGIN IMMEDIATE")
+        ver = _ver(db)
         row = db.execute("SELECT * FROM deposit WHERE ticket=?", (ticket,)).fetchone()
         if row is None:
             db.execute("ROLLBACK")

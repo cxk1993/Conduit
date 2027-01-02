@@ -86,4 +86,4 @@ python demo.py             # 6 步演示 → N2 LOCAL OK
 - 配额：`deposited`+`claimed` 保守计活动槽（R 到 H 间仍占一槽）；`deposit()` 投递前先 sweep 再数 → H 后即使没手动 sweep 也腾槽。
 - 错误可辨：`Expired.reason` ∈ `'missed'`（未首取）/ `'unknown'`（已取未结清到 H）；`RecoveryClosed` = 只是正文关了。
 - **旧库兼容**：v2 库照旧按 v2 规则跑（claimed 可一直重取、无 H；`deposit` 不带 hard_until）；v1 仍拒；不自动迁移。
-- 测试 35 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 31 OK；`python demo.py` → N2 LOCAL OK。
+- 测试 35 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 35 OK；`python demo.py` → N2 LOCAL OK。
