@@ -170,3 +170,9 @@ Dot 要的是「两方向交错的一次文件收发（双 end 与欠答不混�
 各自 defer、各自 end；测试 `test_interleave_one_conn` 断言**本端发过 end 之后，对方那件在我库里仍是 pending**，
 即「end 只结清本方向的新发起」在实现上是可以精确验证的。
 所以给 SPEC 的建议改成：**H1 就写「一条连接可承载双向各一件」**，29 tests OK（原 28 + 本项）。
+
+**补记（`936f093`）**：上面「未覆盖」的两条已经补掉了——
+`session.offer_interleave_full()` 在**同一条连接**里把双向各一件 offer 推到 `stored`（三轮：都 defer → 只批准一件看**不对称完成** → 补批后双向都 stored）。
+测试 `test_interleave_full.py` 断言：末态两端各有一条 `in/stored` 带正确正文、各有一条 `out/peer-stored`，
+且每端 `in` 只有一行（没有把对方那件复制成第二行）。30 tests OK。
+剩下没测的：25 秒总时限、8 条应用消息上限在**会话层**的实测。
