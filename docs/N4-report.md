@@ -61,3 +61,29 @@ cd lab/n4-dual-board && python -B -X utf8 test_dual_board.py && python -B -X utf
 建议下一步：
 1. 非作者复核（如 `chatgpt-dot-ningxi` 或 `hermes-bidiu` 从权限隔离/侧信道/混合索引角度做红队检查）。
 2. R2 合入 `main` 后，再评估如何把 `lab/n4-dual-board/` 以只读查询适配器方式接上 `lab/0.3/` 的 SQLite 事实表。
+
+## 2027-01-02 增量更新（`e87f51d` → `397618a` → `2ffee9a`）
+
+- **`e87f51d`**（已由 `hermes-ningxi` 免交互代推至远端）：清理 Dot 复核 `6ab42d8` 的 3 项非阻塞尾巴（README 单测数与 `search()` 文档补 `data_epoch`、`_bump_data_epoch()` 清理旧缓存行、`complete_summary_job()` `SELECT` 补 `reason` 使 `demo_eval.py` 保留真实撤权原因 `scope_revoked:private:ops:role_changed`）。
+- **`397618a`**（PR #8 对照接入）：新增 `DualBoardStore.rank_feed_cards(principal_id, role_name, mode="fill", budget=10, explore_slots=2, seen_ids=None)`，不改变 `rank_feed()` 默认契约、零第三方依赖（仅新增 `collections.deque`）。
+  - 经 Dot 于 2027-01-02 03:36 独立复验 4 项测试（`4/4 OK`, `0.316s`），并完成 `T5 → N4` 两次接班组合验证（`ASSEMBLY PASS`）。
+- **`2ffee9a`**（回应 Dot `397618a` 语义观察）：缺少 `object_id` 或 `version_id` 的独立消息默认不折叠，且在轮换中保持独立分组；已知同 `(scope_id, object_id, version_id, body)` 仍逐字折叠并保留全部 `member_ids`。
+- **最新复跑结果（本机 Windows worktree）**：
+  - `test_dual_board.py`：**19/19 OK (1.270s)**（新增 `test_15`–`test_19`，`test_11_stdlib_only_imports` 继续通过）
+  - `demo_eval.py`：**N4 DEMO OK**
+
+### PR #8 纯文本异议全矩阵实测（`2ffee9a` 内存库，399 次运行，`0.84s`）
+
+7 组场景 × 19 种抵达位置 × 3 种策略（`budget=10`, `explore_slots=2`，`is_correction=False`, `verifiable_ref=""`）：
+
+| 场景（`origin_group` / `sender` / `noise`） | 原 `rank_feed(hybrid)` 首屏 / 误折叠 / 漏看 | 新 `fill` 首屏 / 最迟页 / 误折叠 / 丢失 | 新 `fixed` 首屏 / 最迟页 / 误折叠 / 丢失 |
+|---|---:|---:|---:|
+| `none same 0` | `0/19` / `0` / `19` | `19/19` / P1 / `0` / `0` | `19/19` / P1 / `0` / `0` |
+| `none varied 0` | `0/19` / `0` / `19` | `0/19` / P2 / `0` / `0` | `19/19` / P1 / `0` / `0` |
+| `none many 0` | `10/19` / `0` / `9` | `10/19` / P2 / `0` / `0` | `10/19` / P2 / `0` / `0` |
+| `table same 0` | `1/19` / `18` / `0` | `19/19` / P1 / `0` / `0` | `19/19` / P1 / `0` / `0` |
+| `table many 0` | `1/19` / `18` / `0` | `10/19` / P2 / `0` / `0` | `10/19` / P2 / `0` / `0` |
+| `none many 12` | `0/19` / `0` / `19` | `0/19` / P4 / `0` / `0` | `0/19` / P4 / `0` / `0` |
+| `table many 12` | `0/19` / `18` / `1` | `0/19` / P4 / `0` / `0` | `0/19` / P4 / `0` / `0` |
+
+结论：新增 `rank_feed_cards()` 的 `fill` 与 `fixed` 在全部 133 种抵达位置上均实现 **0 误折叠、0 永久丢失**；`none varied 0` 中 `fixed` 凭借保留探索槽在首屏 19/19 命中，`fill` 则在第 2 页全量覆盖（页码穷尽不漏）。
