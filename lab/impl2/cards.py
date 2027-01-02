@@ -124,12 +124,19 @@ def encode_card(card: dict) -> bytes:
 
 
 def _scope(host: str) -> str:
+    """入口的地址类别。命名跟《提案-公网显式段许可路径》对齐（private4 / public4）。
+
+    比丢 13:05 复核第 2 条：不能把组播 / 保留 / 链路本地这些怪类一律兜成 public——
+    它们既不该出现在联系卡上，也不该进我们的入口表，所以直接拒。
+    """
     ip = ipaddress.IPv4Address(host)
     if ip.is_loopback:
         return "loopback"
+    if ip.is_multicast or ip.is_unspecified or ip.is_reserved or ip.is_link_local:
+        raise CardError("address class not allowed for an endpoint")
     if ip.is_private:
-        return "private"
-    return "public"
+        return "private4"
+    return "public4"
 
 
 def issue(store, name: str, purpose: str, entries, *, ttl_hours: int = 24, note: str | None = None) -> dict:
@@ -145,13 +152,9 @@ def issue(store, name: str, purpose: str, entries, *, ttl_hours: int = 24, note:
         ip = ipaddress.IPv4Address(host)
         if not 1 <= int(port) <= 65535:
             raise CardError("bad port")
-        if not (ip.is_loopback or ip.is_private):
-            # 公网段：默认一律拒绝；仅当显式 CONDUIT_ALLOW_PUBLIC=1（T6 一类的受控实验）才放行，
-            # 且落库时记 local_scope='public'，让证据看得出这一条走的不是回环（汐瑶 T6 发现 #1/#2）
-            if os.environ.get("CONDUIT_ALLOW_PUBLIC") == "1" and ip.is_global:
-                pass
-            else:
-                raise CardError("lab only: loopback or private IPv4 (public needs CONDUIT_ALLOW_PUBLIC=1)")
+        # 类别判定统一走 _scope()（会拒组播/保留/链路本地）；这里只管公网那道闸
+        if _scope(host) == "public4" and os.environ.get("CONDUIT_ALLOW_PUBLIC") != "1":
+            raise CardError("public IPv4 entry needs CONDUIT_ALLOW_PUBLIC=1")
 
     own = str(uuid.uuid4())
     folder = Path(store.path).parent / own
@@ -258,10 +261,13 @@ def bind(store, own: str, card_path, cert_path, card_hash: str, fingerprint: str
         peer_dir.mkdir(parents=True, exist_ok=True)
         (peer_dir / "peer.pem").write_bytes(cert_path.read_bytes())
         for e in card["entries"]:
+            scope = _scope(e["host"])
+            # 网段策略归本方：对方卡上写了公网入口，本方没显式放行就不该入库（更不该被连）
+            if scope == "public4" and os.environ.get("CONDUIT_ALLOW_PUBLIC") != "1":
+                raise CardError("incoming card lists a public IPv4 entry; needs CONDUIT_ALLOW_PUBLIC=1")
             store.db.execute(
                 "INSERT OR IGNORE INTO endpoint(rel,addr,port,local_scope,enabled) VALUES(?,?,?,?,0)",
-                (rel, e["host"], e["port"],
-                 _scope(e["host"])),
+                (rel, e["host"], e["port"], scope),
             )
     store.db.execute("INSERT INTO evidence(at_utc,rel,side,id,attempt_id,event,detail_digest) "
                      "VALUES(?,?,NULL,NULL,NULL,?,?)",

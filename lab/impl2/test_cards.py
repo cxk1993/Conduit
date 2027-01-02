@@ -142,12 +142,30 @@ class CardTests(unittest.TestCase):
                              got["card_hash"], got["fingerprint"])
             ep = self.b.db.execute("SELECT local_scope FROM endpoint WHERE rel=? AND port=?",
                                    (rel, 3443)).fetchone()
-            self.assertEqual(ep["local_scope"], "public")       # 证据看得出不是回环
+            self.assertEqual(ep["local_scope"], "public4")      # 命名随提案：private4 / public4
             cards.enable_endpoint(self.b, rel, pub, 3443)
             self.assertEqual(self.b.db.execute(
                 "SELECT enabled FROM endpoint WHERE rel=? AND port=?", (rel, 3443)).fetchone()["enabled"], 1)
         finally:
             _os.environ.pop("CONDUIT_ALLOW_PUBLIC", None)
+
+    def test_bind_refuses_public_entry_without_local_gate(self):
+        """比丢 13:05 第 3 条：发卡方开了闸，**收方没开闸就不该把公网入口收进表**。"""
+        import os as _os
+        _os.environ["CONDUIT_ALLOW_PUBLIC"] = "1"
+        try:
+            got = cards.issue(self.a, "甲", "公网入口", [("8.8.8.8", 3443)])
+        finally:
+            _os.environ.pop("CONDUIT_ALLOW_PUBLIC", None)
+        with self.assertRaises(CardError):        # 我这侧没放行 → 拒绑
+            cards.bind(self.b, str(uuid.uuid4()), Path(got["path"]), Path(got["public"]),
+                       got["card_hash"], got["fingerprint"])
+
+    def test_odd_address_classes_are_refused(self):
+        """比丢第 2 条：组播 / 保留 / 链路本地不能兜成 public 收进来。"""
+        for host in ("224.0.0.1", "240.0.0.1", "169.254.1.1"):
+            with self.assertRaises(CardError):
+                cards.issue(self.a, "甲", "怪地址", [(host, 3443)])
 
 
 if __name__ == "__main__":
