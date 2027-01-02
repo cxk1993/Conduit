@@ -311,5 +311,45 @@ class CompatTests(unittest.TestCase):
             self.assertIn(LEGACY_V1_LOSS_NOTE, got["loss"])
 
 
+    def test_block_b_projection_never_marks_new_conflict_stored(self):
+        """冲突候选在入库与账本重载后的投影中，绝不同时出现 stored=True 且 needs_review=True。"""
+        first = self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="email",
+            msg_id="7",
+            reply_to="work-a",
+            version="rev-1",
+        )
+        self.box.mark_platform_accepted(first["ref"])
+        self.box.mark_stored(first["ref"])
+
+        self.box.ingest(
+            "同意",
+            sender="alpha",
+            source_scope="scope:alpha",
+            channel="im",
+            msg_id="7",
+            reply_to="work-b",
+            version="rev-2",
+        )
+
+        def assert_invariant(box):
+            proj = box.project_for_board()
+            self.assertEqual(len(proj), 2)
+            for item in proj:
+                if item["needs_review"]:
+                    self.assertFalse(item["stored"])
+                    self.assertFalse(item["platform_accepted"])
+
+        assert_invariant(self.box)
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger_inv.json"
+            self.box.save_ledger(ledger)
+            reloaded = CompatInbox.load_ledger(ledger)
+            assert_invariant(reloaded)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

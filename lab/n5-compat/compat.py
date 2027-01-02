@@ -100,6 +100,7 @@ class CompatInbox:
                 for rec in self.records.values():
                     if (
                         rec.get("conflict_of") == primary["ref"]
+                        and rec.get("source_scope") == effective_scope
                         and rec["digest"] == d
                         and rec.get("reply_to") == reply_to
                         and rec.get("version") == version
