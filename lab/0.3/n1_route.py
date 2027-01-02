@@ -77,11 +77,31 @@ def _record(store: Store, rel: str, host: str, port: int, outcome: str,
 
 def dial(store: Store, rel: str, host: str, port: int, *,
          deadline_s: float = 10.0, item_id=None) -> dict:
-    """白名单闸内的 TCP 出站。未列名/停用/冻结 → RouteRefused（候选淘汰）。"""
-    import contact  # 延迟导入，复用其 IPv4/网域校验（v1 限 loopback/内网；公网显式段为下一步）
+    """白名单闸内的 TCP 出站。未列名/停用/冻结 → RouteRefused（候选淘汰）。
 
-    scope = contact.address(host, port)
+    L2 公网显式段（《提案-公网显式段许可路径》20270102，四问收敛版）：
+    - endpoint 行的 local_scope 即许可范围：loopback/private4 行只能拨对应内网/回环地址，
+      public4 行（卡片显式段签发）才能拨全局公网 IPv4；
+    - host 归类与行 scope 不一致 → scope-mismatch 拒绝（杜绝混用）；
+    - 未知地址类（组播/保留/链路本地等）一律 fail-closed 拒绝，绝不兜成 public。
+    """
+    import contact  # 延迟导入，复用其 IPv4/内网段校验
+    import ipaddress
+
     started = datetime.datetime.now(datetime.timezone.utc)
+    ip = ipaddress.IPv4Address(host)
+    if ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.is_unspecified:
+        _record(store, rel, host, port, "badclass", 0, item_id=item_id)
+        raise RouteRefused(f"unknown address class (fail-closed): {host}")
+    if ip.is_loopback or ip.is_private:
+        try:
+            scope = contact.address(host, port)  # loopback / private4（v1 校验路径）
+        except Exception as e:
+            _record(store, rel, host, port, "badclass", 0, item_id=item_id)
+            raise RouteRefused(
+                f"address outside v1 private scopes (fail-closed): {host}") from e
+    else:
+        scope = "public4"  # L2 显式公网段（提案 20270102，四问收敛版）
 
     binding = store.relationship(rel)
     require(binding is not None, "unknown relationship")
@@ -99,6 +119,10 @@ def dial(store: Store, rel: str, host: str, port: int, *,
     if not row["enabled"]:
         _record(store, rel, host, port, "disabled", 0, item_id=item_id)
         raise RouteRefused(f"endpoint confirmed but not enabled: {host}:{port}")
+    if row["local_scope"] != scope:
+        _record(store, rel, host, port, "scope-mismatch", 0, item_id=item_id)
+        raise RouteRefused(
+            f"endpoint scope {row['local_scope']!r} != resolved {scope!r}: {host}:{port}")
 
     ok = False
     elapsed_ms = 0

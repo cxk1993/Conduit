@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -145,6 +146,52 @@ class PersistenceTests(Base):
         self.assertEqual(rep["ok"], 1)
         self.assertIn("n1-ok", [e["event"] for e in reopened.events(REL)])
         reopened.close()
+
+
+class L2PublicScopeTests(Base):
+    """L2 公网显式段（提案-公网显式段许可路径，四问收敛版 20270102）。"""
+
+    def _l2_ep(self, host, port, enabled=1):
+        with tx(self.store.db):
+            self.store.db.execute(
+                "INSERT OR REPLACE INTO endpoint(rel,addr,port,local_scope,enabled) VALUES(?,?,?,?,?)",
+                (REL, host, int(port), "public4", int(enabled)),
+            )
+
+    def test_global_ip_on_public4_row_dials_ok_mocked(self):
+        # 8.8.8.8 = 公网地址（mock 掉真实 connect，零流量，专注闸逻辑）
+        self._l2_ep("8.8.8.8", 59000, enabled=1)
+        with mock.patch("socket.create_connection") as mc:
+            mc.return_value.__enter__ = lambda s: s
+            mc.return_value.getpeername = lambda: ("8.8.8.8", 59000)
+            r = n1_route.dial(self.store, REL, "8.8.8.8", 59000, deadline_s=2)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["scope"], "public4")
+
+    def test_public_ip_on_loopback_row_is_scope_mismatch(self):
+        self._l2_ep("8.8.8.8", 59001, enabled=1)
+        # 行声明 loopback 却拨公网 → scope-mismatch（提案：杜绝混用）
+        with tx(self.store.db):
+            self.store.db.execute(
+                "UPDATE endpoint SET local_scope='loopback' WHERE rel=? AND addr=? AND port=?",
+                (REL, "8.8.8.8", 59001))
+        with self.assertRaises(RouteRefused) as cm:
+            n1_route.dial(self.store, REL, "8.8.8.8", 59001, deadline_s=2)
+        self.assertIn("scope", str(cm.exception))
+        self.assertIn("n1-scope-mismatch",
+                      [e["event"] for e in self.store.events(REL)])
+
+    def test_multicast_is_fail_closed_badclass(self):
+        with self.assertRaises(RouteRefused):
+            n1_route.dial(self.store, REL, "224.0.0.1", 59002)
+        self.assertIn("n1-badclass",
+                      [e["event"] for e in self.store.events(REL)])
+
+    def test_link_local_is_fail_closed_badclass(self):
+        with self.assertRaises(RouteRefused):
+            n1_route.dial(self.store, REL, "169.254.1.1", 59003)
+        self.assertIn("n1-badclass",
+                      [e["event"] for e in self.store.events(REL)])
 
 
 if __name__ == "__main__":
