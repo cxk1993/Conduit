@@ -43,6 +43,8 @@ python demo.py         # 8 步演示 → N6 LOCAL OK
 
 - `resolve(..., rule, rule_version="v1", resolved_by="caller", now=...)` 把规则文本、版本、裁决者、时间写进 `conflict` 行 —— 只记裁决。
 - 新 `use(slot, org, agent, now=...)`——**实际动用前由资源端复查**：名额归这个组织（`NotHolder`）、组织 active（`OrgDissolved`）、此人此刻仍有授权（`NoAuthority`）；过则记 `use_log`。
+  - 2027-01-02：`use()` 的槽位/组织/授权三读已移进同一个 `BEGIN IMMEDIATE` 事务（与 `use_log` INSERT 同事务），收口复核备注的 TOCTOU。
+- 旧 v1 库：`Node()` 会抛 `OrgError("schema version mismatch")`（不自动迁移，需新建 v2 库）。
 - 对应那三句话：裁决时 C 的委托已过期（110）→ 记录还在、今天不能动用；组织可另派有现时授权的人履约；
 - schema v2：`conflict` 加 `rule / rule_version / resolved_by`；新表 `use_log`。
 - 测试 15 项（+3）。

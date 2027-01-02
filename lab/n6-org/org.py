@@ -251,15 +251,16 @@ class Node:
         """实际动用前由资源端复查：名额还归这个组织，且这位执行人今天仍有授权。
         裁决给了 A 所在的组织，不等于 A 的执行者今天还能用；组织可另派有现时授权的人履约。"""
         now = _now(now)
-        s = self.db.execute("SELECT * FROM slot WHERE slot=?", (slot,)).fetchone()
-        if s is None or s["state"] != "held" or s["org"] != org:
-            raise NotHolder(slot)
-        o = self.db.execute("SELECT state FROM org WHERE org=?", (org,)).fetchone()
-        if o is None or o["state"] != "active":
-            raise OrgDissolved(org)
-        if self._authority(org, agent, slot, now) is None:
-            raise NoAuthority("no live authority at use time")
         with self.tx():
+            # 授权/持有/组织状态的读都在同一个 BEGIN IMMEDIATE 事务里（复核备注 TOCTOU）
+            s = self.db.execute("SELECT * FROM slot WHERE slot=?", (slot,)).fetchone()
+            if s is None or s["state"] != "held" or s["org"] != org:
+                raise NotHolder(slot)
+            o = self.db.execute("SELECT state FROM org WHERE org=?", (org,)).fetchone()
+            if o is None or o["state"] != "active":
+                raise OrgDissolved(org)
+            if self._authority(org, agent, slot, now) is None:
+                raise NoAuthority("no live authority at use time")
             self.db.execute("INSERT INTO use_log(slot,org,agent,at) VALUES(?,?,?,?)",
                             (slot, org, agent, now))
         return {"state": "allowed", "slot": slot, "agent": agent}

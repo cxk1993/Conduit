@@ -52,7 +52,6 @@ CREATE TABLE IF NOT EXISTS deposit(
  recover_until INTEGER NOT NULL DEFAULT 0,
  expired_reason TEXT
 ) STRICT;
-PRAGMA user_version=3;
 """
 
 
@@ -156,23 +155,35 @@ def _aad(ticket: str, expires_at: int) -> bytes:
 # ---------- 保管目录 ----------
 
 def init_keeper(path) -> Path:
-    """建新库（v3）；已有 v2/v3 库原样可用（v2 按旧规则），其它版本拒绝。"""
+    """建新库（v3）；已有 v2/v3 库原样可用（v2 按旧规则），其它版本拒绝。
+
+    并发：用 BEGIN IMMEDIATE 串行化，建库在同一个写事务里（CREATE + PRAGMA user_version=3）。
+    两个进程同时初始化同一个新路径时，只有一个建库，另一个看到 v3 后原样返回（不再有
+    "exists 检查 → executescript" 两步竞态）。"""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     dbp = path / "state.sqlite"
-    if dbp.exists():
-        conn = sqlite3.connect(dbp, timeout=5)
-        try:
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
-        finally:
-            conn.close()
+    db = sqlite3.connect(dbp, isolation_level=None, timeout=30)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        ver = db.execute("PRAGMA user_version").fetchone()[0]
+        if ver == 0:
+            db.execute(DDL_V3)
+            db.execute("PRAGMA user_version=3")
+            db.execute("COMMIT")
+            return path
+        db.execute("ROLLBACK")
         if ver != SCHEMA_VERSION and ver not in LEGACY_VERSIONS:
             raise DepositError(f"existing keeper schema v{ver} not supported; use a new path")
         return path
-    db = sqlite3.connect(dbp, isolation_level=None, timeout=5)
-    db.executescript(DDL_V3)
-    db.close()
-    return path
+    except BaseException:
+        try:
+            db.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        db.close()
 
 
 def _conn(keeper) -> sqlite3.Connection:

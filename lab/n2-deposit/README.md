@@ -85,5 +85,6 @@ python demo.py             # 6 步演示 → N2 LOCAL OK
 - `keeper_refuse(keeper, ticket, now=…)`：**同一事务先按 now 判到期**——deposited 过 T → expired/missed、claimed 过 H → expired/unknown（不改 refused）；未到期才 refused。与「先 sweep 再拒保」结果一致；v2 不看时间。
 - 配额：`deposited`+`claimed` 保守计活动槽（R 到 H 间仍占一槽）；`deposit()` 投递前先 sweep 再数 → H 后即使没手动 sweep 也腾槽。
 - 错误可辨：`Expired.reason` ∈ `'missed'`（未首取）/ `'unknown'`（已取未结清到 H）；`RecoveryClosed` = 只是正文关了。
+- `init_keeper`：`BEGIN IMMEDIATE` 里读 `user_version` → 0 才建表+置 3，否则回滚后判版本（v2/v3 可用、v1 拒）；两进程同时初始化同一新路径只会建一次（不再有 exists→executescript 两步竞态）。
 - **旧库兼容**：v2 库照旧按 v2 规则跑（claimed 可一直重取、无 H；`deposit` 不带 hard_until）；v1 仍拒；不自动迁移。
-- 测试 35 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 35 OK；`python demo.py` → N2 LOCAL OK。
+- 测试 36 项（`ContractV3` A–G 序列 + `V2Compat`）；`python test_deposit.py` → 36 OK；`python demo.py` → N2 LOCAL OK。
