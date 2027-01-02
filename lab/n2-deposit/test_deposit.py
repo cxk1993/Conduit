@@ -382,6 +382,36 @@ class RefuseOrderV3(Base):
         self.assertEqual((mb["state"], mb["expired_reason"]), ("expired", "missed"))
 
 
+class PurgeReportV3(Base):
+    """Dot《N2活动槽与附件留存》：只读清点终态可释放逻辑字节，不删 BLOB。"""
+
+    def test_purge_report_lists_terminal_without_deleting(self):
+        t_taken = d.deposit(self.keeper, b"aaaa", self.r_pub, NOW + 200, "p", now=NOW,
+                            hard_until=NOW + 300)
+        d.take(self.keeper, t_taken, self.r_priv, now=NOW + 199)
+        d.confirm(self.keeper, t_taken, now=NOW + 230)
+        t_missed = d.deposit(self.keeper, b"bb", self.r_pub, NOW + 200, "p", now=NOW,
+                             hard_until=NOW + 300)
+        with self.assertRaises(d.Expired):
+            d.take(self.keeper, t_missed, self.r_priv, now=NOW + 200)   # Expired(missed)
+        t_active = d.deposit(self.keeper, b"cccc", self.r_pub, NOW + 200, "p", now=NOW,
+                             hard_until=NOW + 300)
+        d.take(self.keeper, t_active, self.r_priv, now=NOW + 199)   # claimed，仍活动
+
+        rep = d.purge_report(self.keeper, now=NOW + 250)
+        self.assertEqual(rep["active_slots"], 1)
+        self.assertEqual(rep["reclaimable_bytes"], 6)               # 4 + 2
+        self.assertEqual(rep["blob_bytes_total"], 10)
+        by = {x["ticket"]: x for x in rep["terminal"]}
+        self.assertEqual(by[t_taken]["state"], "taken")
+        self.assertEqual(by[t_missed]["state"], "expired")
+        self.assertEqual(by[t_missed]["expired_reason"], "missed")
+        self.assertNotIn(t_active, by)
+        # 只读清点：BLOB 一个没少——taken 仍 already、活动票仍能取
+        self.assertEqual(d.confirm(self.keeper, t_taken, now=NOW + 251), "already")
+        self.assertEqual(d.take(self.keeper, t_active, self.r_priv, now=NOW + 251), b"cccc")
+
+
 class V2Compat(Base):
     """旧 v2 库：原约定不变（claimed 可一直重取、无 H）；v1 仍拒。"""
 

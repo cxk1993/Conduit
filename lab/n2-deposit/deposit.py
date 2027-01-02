@@ -318,6 +318,27 @@ def list_deposits(keeper, *, now=None) -> list[dict]:
         db.close()
 
 
+def purge_report(keeper, *, now=None) -> dict:
+    """只读清点（不删任何 BLOB）：活动槽数 + 终态票可释放的逻辑字节 + 每张终态的凭据字段。
+
+    分层：活动槽（deposited+claimed 数）/ 按状态分组的逻辑字节（size 之和）/ 不动文件。
+    终态 = taken | expired | refused；凭据保留 ticket、state、expired_reason、size。
+    """
+    now_i = _now(now)
+    rows = list_deposits(keeper, now=now_i)  # 内部会先 sweep 到 now 再列
+    active = [r for r in rows if r["state"] in ("deposited", "claimed")]
+    terminal = [r for r in rows if r["state"] in ("taken", "expired", "refused")]
+    return {
+        "active_slots": len(active),
+        "terminal": [
+            {"ticket": r["ticket"], "state": r["state"],
+             "expired_reason": r.get("expired_reason"), "size": r["size"]}
+            for r in terminal
+        ],
+        "reclaimable_bytes": sum(r["size"] for r in terminal),
+        "blob_bytes_total": sum(r["size"] for r in rows),
+    }
+
 def take(keeper, ticket: str, recipient_priv: bytes, *, now=None) -> bytes:
     """收件人取件。
 
