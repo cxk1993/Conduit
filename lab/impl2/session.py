@@ -500,3 +500,116 @@ async def offer_interleave(node, own: str, rel: str, host: str, port: int, *,
         async with connect(f"wss://{host}:{port}", **opts) as ws:
             await flow(ws)
             return await done
+
+# ---------------------------------------------------------------------------
+# #20 补：同一条连接里双向都走到 stored（重提 / accept / 正文 / 回执 / 结束）
+# ---------------------------------------------------------------------------
+
+async def offer_interleave_full(node, own: str, rel: str, host: str, port: int, *,
+                                listen: bool = False, data: bytes = b"",
+                                mid: str | None = None) -> dict:
+    """同连接双向各推一件：支持首提（defer）与重提（accept→正文→stored→receipt）。
+
+    结束条件：本方向有结果（deferred/declined/peer-stored）且对方那件也有结果
+    （deferred/stored/declined）才发 end —— 即 end 不越过在途事项。
+    """
+    if mid is None:
+        mid = frames.new_id()
+        obj = {"type": "offer", "id": mid, "rev": "r1", "size": len(data), "sha256": digest(data)}
+        raw = frames.encode(obj)
+        frames.decode(raw)
+        with node.txn():
+            node.db.execute(
+                "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) VALUES(?,?,?,?,?,?,?,0)",
+                (rel, "out", mid, "offer", raw, data, "ready"))
+    else:
+        row = _item(node, rel, "out", mid)
+        if row is None or row["kind"] != "offer":
+            raise SessionError("unknown offer")
+        raw, data = bytes(row["raw"]), bytes(row["bytes"])
+
+    st = {"mine": None, "peer_id": None, "peer_done": None, "accepting": None, "end_sent": False}
+    done = asyncio.get_running_loop().create_future()
+
+    async def step(ws):
+        _check_peer(node, rel, ws)
+        await ws.send(raw.decode())
+        while True:
+            msg = await ws.recv()
+            if isinstance(msg, bytes):
+                pid = st["accepting"]
+                if pid is None:
+                    raise SessionError("unexpected body")
+                want = frames.decode(bytes(_item(node, rel, "in", pid)["raw"]))
+                if len(msg) != want["size"] or digest(msg) != want["sha256"]:
+                    raise SessionError("body mismatch")
+                with node.txn():
+                    node.db.execute("UPDATE item SET bytes=?, state='stored' WHERE rel=? AND side='in' AND id=?",
+                                    (msg, rel, pid))
+                await ws.send(frames.encode({"type": "receipt", "id": frames.new_id(),
+                                             "reply_to": pid, "stage": "stored"}).decode())
+                st["accepting"] = None
+                st["peer_done"] = "stored"
+            else:
+                ctrl = frames.decode(msg.encode())
+                kind = ctrl["type"]
+                if kind == "offer":
+                    pid = ctrl["id"]
+                    st["peer_id"] = pid
+                    raw_in = frames.encode(ctrl)
+                    prow = _item(node, rel, "in", pid)
+                    if prow is None:
+                        with node.txn():
+                            node.db.execute(
+                                "INSERT INTO item(rel,side,id,kind,raw,bytes,state,stopped) "
+                                "VALUES(?,?,?,?,?,NULL,'pending',0)", (rel, "in", pid, "offer", raw_in))
+                        await ws.send(frames.encode({"type": "defer", "id": frames.new_id(),
+                                                     "reply_to": pid}).decode())
+                        st["peer_done"] = "deferred"
+                    elif prow["state"] == "pending":
+                        await ws.send(frames.encode({"type": "defer", "id": frames.new_id(),
+                                                     "reply_to": pid}).decode())
+                        st["peer_done"] = "deferred"
+                    elif prow["state"] == "approved":
+                        st["accepting"] = pid
+                        await ws.send(frames.encode({"type": "accept", "id": frames.new_id(),
+                                                     "reply_to": pid}).decode())
+                    elif prow["state"] == "stored":
+                        await ws.send(frames.encode({"type": "receipt", "id": frames.new_id(),
+                                                     "reply_to": pid, "stage": "stored"}).decode())
+                        st["peer_done"] = "stored"
+                    else:
+                        await ws.send(frames.encode({"type": "decline", "id": frames.new_id(),
+                                                     "reply_to": pid}).decode())
+                        st["peer_done"] = "declined"
+                elif kind in ("defer", "decline") and ctrl.get("reply_to") == mid:
+                    st["mine"] = "deferred" if kind == "defer" else "declined"
+                    _set_state(node, rel, "out", mid, st["mine"])
+                elif kind == "accept" and ctrl.get("reply_to") == mid:
+                    await ws.send(data)
+                elif kind == "receipt" and ctrl.get("reply_to") == mid:
+                    st["mine"] = "peer-stored"
+                    _set_state(node, rel, "out", mid, "peer-stored")
+                elif kind == "end":
+                    if not done.done():
+                        done.set_result({"id": mid, "peer_id": st["peer_id"],
+                                         "mine": st["mine"], "peer_done": st["peer_done"]})
+                    return
+                else:
+                    raise SessionError("unexpected frame")
+            if st["mine"] and st["peer_done"] and not st["end_sent"]:
+                await ws.send(frames.encode({"type": "end", "id": frames.new_id()}).decode())
+                st["end_sent"] = True
+
+    opts = dict(ssl=_ctx(node, own, rel, listen=listen), subprotocols=[PROTOCOL], compression=None,
+                max_size=frames.MAX_CONTROL, max_queue=4, open_timeout=HANDSHAKE_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT)
+    async with asyncio.timeout(TOTAL_TIMEOUT):
+        if listen:
+            async def one(ws):
+                await step(ws)
+            async with serve(one, host, port, origins=[None], **opts):
+                return await done
+        async with connect(f"wss://{host}:{port}", **opts) as ws:
+            await step(ws)
+            return await done
