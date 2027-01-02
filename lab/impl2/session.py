@@ -124,9 +124,26 @@ def _z() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+
+
+# #23：拨号侧也 fail-closed——库里的 local_scope 只认三个值，未知一律不拨。
+# （写入侧 `a10e01f` 已拒怪类；这里防的是历史行 / 接班导入带来的未知写法。）
+KNOWN_SCOPES = ("loopback", "private4", "public4")
+
+
+def assert_dialable(node, rel: str, host: str, port: int) -> str:
+    row = node.db.execute("SELECT local_scope FROM endpoint WHERE rel=? AND addr=? AND port=?",
+                          (rel, host, int(port))).fetchone()
+    if row is None:
+        raise SessionError("no endpoint on record for this relation")
+    if row["local_scope"] not in KNOWN_SCOPES:
+        raise SessionError("unknown local_scope; refuse to dial")
+    return row["local_scope"]
+
 async def send_text(node, own: str, rel: str, host: str, port: int, text: str,
                     *, reply_to: str | None = None):
     """主动发一件文字，等对方的 receipt / decline，然后双向 end 收尾。"""
+    assert_dialable(node, rel, host, port)          # #23
     obj = {"type": "message", "id": frames.new_id(), "text": text}
     if reply_to is not None:
         obj["reply_to"] = reply_to
@@ -273,6 +290,7 @@ async def send_offer(node, own: str, rel: str, host: str, port: int, data: bytes
     """发一份文件提议；重提时传 mid（同一编号、同一原字节）。"""
     import json
 
+    assert_dialable(node, rel, host, port)          # #23
     if mid is None:
         mid = frames.new_id()
         obj = {"type": "offer", "id": mid, "rev": rev, "size": len(data), "sha256": digest(data)}
