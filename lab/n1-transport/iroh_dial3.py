@@ -1,11 +1,11 @@
 """N1 dial v3: single connection, watch path convergence live for 45s.
 
-生产 relay 接入方式：RelayConfig(url=https://relay.07211993.xyz:3343, quic_port=7842)
+生产 relay 接入方式：RelayConfig(url=https://relay.<domain>:3343, quic_port=7842)
 实测（2027-01-02 hw-bj2↔hw-gz）：约 20s 后路径收敛 is_relay=False，直连 RTT 37ms。
 """
 import asyncio, sys, time, json, iroh
 ALPN = b"conduit-n1-probe/0"
-RELAY = "https://relay.07211993.xyz:3343"
+RELAY = "https://relay.<domain>:3343"
 
 def paths_of(conn):
     try:

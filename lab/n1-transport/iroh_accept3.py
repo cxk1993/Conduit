@@ -1,11 +1,11 @@
 """N1 accept v3: accept up to 3 connections, each echoed, 15-min window.
 
-生产 relay 接入方式：RelayConfig(url=https://relay.07211993.xyz:3343, quic_port=7842)
+生产 relay 接入方式：RelayConfig(url=https://relay.<domain>:3343, quic_port=7842)
 quic_port 必须显式传（None=禁用地址发现）；relay URL 必须 https。
 """
 import asyncio, iroh
 ALPN = b"conduit-n1-probe/0"
-RELAY = "https://relay.07211993.xyz:3343"
+RELAY = "https://relay.<domain>:3343"
 
 async def main():
     cfg = iroh.RelayConfig(url=RELAY, quic_port=7842)

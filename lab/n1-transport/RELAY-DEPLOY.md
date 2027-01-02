@@ -6,7 +6,7 @@
 
 ```
 客户端（任何 iroh 节点）
-  │ wss://relay.07211993.xyz:3343   (Caddy TLS 终止, Let's Encrypt)
+  │ wss://relay.<domain>:3343   (Caddy TLS 终止, Let's Encrypt)
   ▼
 Caddy :3343 ──reverse_proxy──> 127.0.0.1:3341  (iroh-relay HTTP/WS)
 iroh-relay HTTPS/WSS 127.0.0.1:3344（备用）
@@ -19,19 +19,19 @@ iroh-relay QUIC   [::]:7842  （地址发现，TLS 直连客户端，不经 Cadd
 - 配置：`/opt/iroh-relay/config.toml`
   ```toml
   enable_quic_addr_discovery = true
-  relay_urls = ["https://relay.07211993.xyz:3343/"]
+  relay_urls = ["https://relay.<domain>:3343/"]
   http_bind_addr = "127.0.0.1:3341"
   metrics_bind_addr = "127.0.0.1:9091"
   [tls]
   https_bind_addr = "127.0.0.1:3344"
   quic_bind_addr = "[::]:7842"
   cert_mode = "Manual"
-  manual_cert_path = "<CADDY_CERT_DIR>/relay.07211993.xyz.crt"
-  manual_key_path = "<CADDY_CERT_DIR>/relay.07211993.xyz.key"
+  manual_cert_path = "<CADDY_CERT_DIR>/relay.<domain>.crt"
+  manual_key_path = "<CADDY_CERT_DIR>/relay.<domain>.key"
   ```
 - 常驻：systemd 单元 `iroh-relay.service`（Restart=always，开机自启）
 - 证书：Caddy 签发/续期；relay 的 reloading_resolver 自动跟随
-- DNS：`relay.07211993.xyz` A → `<RELAY_HOST>`，**必须 DNS only**（勿开 CDN 代理：非标准端口与 QUIC 会被劫持）
+- DNS：`relay.<domain>` A → `<RELAY_HOST>`，**必须 DNS only**（勿开 CDN 代理：非标准端口与 QUIC 会被劫持）
 
 ## 防火墙清单（两层都要放行；回收时两层都删）
 
@@ -42,7 +42,7 @@ iroh-relay QUIC   [::]:7842  （地址发现，TLS 直连客户端，不经 Cadd
 ## 客户端接入（Python，iroh 2.0.0 = 核心 1.7.0）
 
 ```python
-cfg = iroh.RelayConfig(url="https://relay.07211993.xyz:3343", quic_port=7842)
+cfg = iroh.RelayConfig(url="https://relay.<domain>:3343", quic_port=7842)
 rmap = iroh.RelayMap.empty(); rmap.insert(cfg)
 ep = await iroh.Endpoint.bind(iroh.EndpointOptions(
     alpns=[b"conduit-n1-probe/0"], relay_mode=iroh.RelayMode.custom(rmap)))

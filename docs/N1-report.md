@@ -20,7 +20,7 @@
 | 自建 relay（dev/http） | RTT 58ms |
 | **relay 生产化 + QUIC 地址发现 + 直连收敛** | **直连路径 is_relay=False，RTT 37ms** |
 
-生产 relay：`https://relay.07211993.xyz:3343`（Caddy TLS 终止 → iroh-relay v1.7.0 HTTP 127.0.0.1:3341；QUIC 地址发现 UDP [::]:7842，证书=Caddy 的 Let's Encrypt 文件，续期自动跟随）。部署手册：`lab/n1-transport/RELAY-DEPLOY.md`。
+生产 relay：`https://relay.<domain>:3343`（Caddy TLS 终止 → iroh-relay v1.7.0 HTTP 127.0.0.1:3341；QUIC 地址发现 UDP [::]:7842，证书=Caddy 的 Let's Encrypt 文件，续期自动跟随）。部署手册：`lab/n1-transport/RELAY-DEPLOY.md`。
 
 ## 二、怎么验证的
 
@@ -28,7 +28,7 @@
 - 主线回归：`python lab/0.3/verify.py` → LAB3 LOCAL OK
 - 真实网络（全部从云对端发起/验证，本机 Clash TUN 假连通已排除）：
   - hw-bj2:22 / azure001:22 探测 ok（19ms/15ms，denominator=2 ok=2）
-  - hw-bj2 ↔ hw-gz echo：走自家 relay RTT 39-43ms；收敛后直连 RTT 37ms，`paths()` 显示 `is_relay=False, remote=1.95.144.230:49041`
+  - hw-bj2 ↔ hw-gz echo：走自家 relay RTT 39-43ms；收敛后直连 RTT 37ms，`paths()` 显示 `is_relay=False, remote=<hw-gz-ip>:49041`
   - 两端 `ep.addr().direct_addresses()` 均学到公网 UDP 地址（地址发现生效的直接证据）
 
 ## 三、打洞成功的四个必要条件（全部有实证，缺一不可）
