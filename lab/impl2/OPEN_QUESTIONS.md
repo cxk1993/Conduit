@@ -176,3 +176,15 @@ Dot 要的是「两方向交错的一次文件收发（双 end 与欠答不混�
 测试 `test_interleave_full.py` 断言：末态两端各有一条 `in/stored` 带正确正文、各有一条 `out/peer-stored`，
 且每端 `in` 只有一行（没有把对方那件复制成第二行）。30 tests OK。
 剩下没测的：25 秒总时限、8 条应用消息上限在**会话层**的实测。
+
+### 21. 公网段入口：谁有权放行，`local_scope` 该记什么
+
+起因：汐瑶 12:30《T6预演回执》发现 #1/#2 —— lab/0.3 的 `add_attempt` 把 `endpoint_ref` 硬编码成 `loopback`，
+跨公网实验的证据因此失真；通配监听 `0.0.0.0` 与卡上公布地址的映射也没有正式设计。
+我这份 A2 原来同样只在 `issue()` 里写死「loopback 或 private」，公网直接抛错——**等于连做受控跨公网实验的入口都没有**。
+
+`6525d41` 的做法：默认仍然一律拒绝；只有显式 `CONDUIT_ALLOW_PUBLIC=1`（环境闸，按《提案-公网显式段许可路径》的口径）才放行，
+且 `endpoint.local_scope` 落 `public`，让证据看得出这一条不是回环。测试 `test_public_entry_needs_explicit_gate_and_is_recorded_as_public`。
+
+SPEC 仍没回答的问题：`local_scope` 的取值集合（`loopback/private/public`？）是不是互通契约的一部分？
+若是，两份实现与 schema 都得写死枚举；若否，跨实现看证据时就不能拿这个字段当准。
